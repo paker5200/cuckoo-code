@@ -46,6 +46,10 @@ import {
 import type { CukoProtocol, ToolRunItem, ModelMeta, ReasoningRequest } from './cuko-openai.js';
 // [261123-q4h7tn-cuko-openai] 密钥在库里是密文，发请求前先解密；永不出主进程
 import { decryptSecret } from './secrets.js';
+// [261126-q7mxk2-cuko-message-queue] 主进程消息队列（插话 / 排队）
+import { cukoQueue } from './cuko-queue.js';
+// [261127-w3pd8n-cuko-default-workspace] 会话没绑定工作区时用默认目录
+import { resolveDefaultWorkspace, DEFAULT_WORKSPACE_NAME } from './cuko-default-workspace.js';
 
 export type CukoRunStatus = 'complete' | 'cancelled' | 'error';
 
@@ -61,6 +65,8 @@ export interface StartRunParams {
   windowId?: number | null;
   /** [261123-q4h7tn-cuko-openai] 用户消息（由主进程落库；OpenAI 协议必需，Cuko 协议可选） */
   userMessage?: { id: string; content: string };
+  /** [261126-q7mxk2-cuko-message-queue] 由队列自动发起：不恢复暂停的队列，并把这条用户消息推给界面 */
+  fromQueue?: boolean;
 }
 
 export interface CukoRunSnapshot {
@@ -315,6 +321,11 @@ function getDb(): any {
   return (global as any).__globalDb;
 }
 
+// [261126-q7mxk2-cuko-message-queue] 队列有变化就推给界面
+cukoQueue.subscribe((snapshot) => {
+  emit({ type: 'queue-update', ...snapshot });
+});
+
 /** 广播事件给所有 Cuko 窗口；窗口关了也不影响，事件直接丢弃 */
 function emit(event: Record<string, any>): void {
   for (const wc of subscribers) {
@@ -392,6 +403,31 @@ interface BuiltFirstInput {
   input: CukoRunInputPart[];
   /** 本轮实际注入的完整系统提示词（空串表示没有注入） */
   promptText: string;
+}
+
+/**
+ * [261127-w3pd8n-cuko-default-workspace] 会话没绑定工作区：绑定默认目录、写回数据库、加入工作区列表。
+ * 返回最终使用的目录；找不到可写目录时为空串（退回原来的行为）。
+ */
+function ensureSessionProjectDir(db: any, session: any): string {
+  const current = String((session && session.project_dir) || '');
+  if (current || !db || !session || !session.id) return current;
+  const dir = resolveDefaultWorkspace();
+  if (!dir) return '';
+  try {
+    db.prepare('UPDATE cuko_sessions SET project_dir = ? WHERE id = ?').run(dir, session.id);
+    session.project_dir = dir;
+  } catch (err: any) {
+    console.error('[Cuko] 绑定默认工作区失败:', err?.message || err);
+    return dir;
+  }
+  try {
+    db.prepare('INSERT OR IGNORE INTO cuko_workspaces (path, name, created_at) VALUES (?, ?, ?)').run(dir, DEFAULT_WORKSPACE_NAME, nowLocalIso());
+  } catch (err: any) {
+    console.error('[Cuko] 默认工作区加入列表失败:', err?.message || err);
+  }
+  emit({ type: 'session-project', sessionId: String(session.id), projectDir: dir });
+  return dir;
 }
 
 /** 首次对话（无 providerSessionId）时把系统提示词按 # 分段拼到 input 前面 */
@@ -727,13 +763,22 @@ async function runLoop(run: CukoRun, initialContent?: string): Promise<void> {
       }
 
       const blocks = extractCuckooBlocks(round.content);
-      if (blocks.length === 0) break;
+      if (blocks.length === 0) {
+        // [261126-q7mxk2-cuko-message-queue] 本轮没调工具：有插话就作为新的用户消息继续，运行不结束
+        const steer = takeSteerInput(run);
+        if (steer.length === 0) break;
+        requestType = 'user';
+        currentInput = steer;
+        continue;
+      }
 
       const results = await executeToolBlocks(run, blocks);
       if (run.aborted) break;
       // 工具循环回传：input 元素仍是 text，靠外层 type: "tool" 区分
       requestType = 'tool';
       currentInput = buildToolInput(results);
+      // [261126-q7mxk2-cuko-message-queue] 插话：跟这一轮的工具结果一起发（OpenAI 协议已落库，按相邻同角色合并）
+      currentInput = [...currentInput, ...takeSteerInput(run)];
     }
   } catch (err: any) {
     finishRun(run, run.aborted ? 'cancelled' : 'error', err?.message || String(err));
@@ -742,15 +787,105 @@ async function runLoop(run: CukoRun, initialContent?: string): Promise<void> {
   finishRun(run, run.aborted ? 'cancelled' : 'complete');
 }
 
+// ================= [261126-q7mxk2-cuko-message-queue] 消息队列 =================
+
+/** 用户消息落库格式：与界面 serializeUserMessage 一致，没有附件就存纯文本（界面才能正常显示） */
+function storedUserText(text: string): string {
+  return text;
+}
+
+/** 取出插话通道全部消息：每条落库成用户消息并推给界面，返回要拼进下一轮的 input */
+function takeSteerInput(run: CukoRun): CukoRunInputPart[] {
+  const parts: CukoRunInputPart[] = [];
+  for (const item of cukoQueue.takeSteer(run.sessionId)) {
+    const text = String(item.text || '');
+    if (!text.trim()) continue;
+    const id = randomUUID();
+    const content = storedUserText(text);
+    const openai = run.protocol === 'openai';
+    insertMessage({ id, sessionId: run.sessionId, role: 'user', content, sentRole: openai ? 'user' : null, sentText: openai ? text : null });
+    emit({ type: 'user-message', sessionId: run.sessionId, messageId: id, content, source: 'steer' });
+    parts.push({ type: 'text', text });
+  }
+  return parts;
+}
+
+/** 正在续发的会话：防止「运行刚结束」和「界面入队」同时触发续发，开出两个运行 */
+const drainingQueues = new Set<string>();
+
+async function drainCukoQueue(sessionId: string): Promise<void> {
+  if (runs.has(sessionId) || drainingQueues.has(sessionId) || cukoQueue.isPaused(sessionId)) return;
+  drainingQueues.add(sessionId);
+  try {
+    await drainQueueOnce(sessionId);
+  } finally {
+    drainingQueues.delete(sessionId);
+  }
+}
+
+/** 续发一次：先发残留的插话，再发普通排队第一条；启动失败就放回队首并暂停 */
+async function drainQueueOnce(sessionId: string): Promise<void> {
+  let items = cukoQueue.takeSteer(sessionId);
+  if (items.length === 0) {
+    const next = cukoQueue.takeNext(sessionId);
+    if (!next) return;
+    items = [next];
+  }
+  const text = items.map((x) => x.text).join('\n\n');
+  const last = items[items.length - 1];
+  const windowId = last ? last.windowId : null;
+  let result: { success: boolean; error?: string };
+  try {
+    result = await startCukoRun({
+      sessionId,
+      input: [{ type: 'text', text }],
+      userMessage: { id: randomUUID(), content: storedUserText(text) },
+      windowId,
+      fromQueue: true,
+    });
+  } catch (err: any) {
+    result = { success: false, error: err?.message || String(err) };
+  }
+  if (result.success) return;
+  // 启动失败：消息放回队首（不丢）；不是因为别的运行抢先开始，才暂停并提示界面
+  const back = cukoQueue.enqueue(sessionId, text, { windowId });
+  if (back.item) cukoQueue.move(sessionId, back.item.id, { lane: 'queue', insertAfter: null });
+  if (!runs.has(sessionId)) {
+    cukoQueue.pause(sessionId);
+    emit({ type: 'queue-error', sessionId, error: result.error || '排队消息发送失败' });
+  }
+}
+
+/** [261126-q7mxk2-cuko-message-queue] 界面改了队列：当前没有运行就接着发（resume=true 时先恢复暂停的队列） */
+export function kickCukoQueue(sessionId: string, options?: { resume?: boolean }): void {
+  const sid = String(sessionId || '');
+  if (!sid || runs.has(sid)) return;
+  if (options && options.resume) cukoQueue.resume(sid);
+  void drainCukoQueue(sid);
+}
+
+/** [261126-q7mxk2-cuko-message-queue] 立即发送某条：移到插话通道最前；空闲时恢复队列并马上发 */
+export function runQueueItemNow(sessionId: string, itemId: string): { success: boolean; error?: string } {
+  const sid = String(sessionId || '');
+  const r = cukoQueue.move(sid, itemId, { lane: 'steer', insertAfter: null });
+  if (!r.success) return { success: false, error: r.error };
+  kickCukoQueue(sid, { resume: true });
+  return { success: true };
+}
+
 function finishRun(run: CukoRun, status: CukoRunStatus, error?: string): void {
   if (run.finished) return;
   run.finished = true;
   runs.delete(run.sessionId);
   emit({ type: 'run-complete', sessionId: run.sessionId, runId: run.runId, status, error });
+  // [261126-q7mxk2-cuko-message-queue] 正常结束：接着发队列里的下一条；停止 / 出错：队列暂停（消息保留）
+  if (status === 'complete') void drainCukoQueue(run.sessionId);
+  else cukoQueue.pause(run.sessionId);
 }
 
 /** 启动一个会话的后台运行；同一会话同时只允许一个 */
-export async function startCukoRun(params: StartRunParams): Promise<{ success: boolean; runId?: string; error?: string }> {
+// [261127-w3pd8n] code：no-model / provider-missing / api-key，界面据此弹窗引导去设置模型
+export async function startCukoRun(params: StartRunParams): Promise<{ success: boolean; runId?: string; error?: string; code?: string }> {
   const sessionId = String(params?.sessionId || '');
   if (!sessionId) return { success: false, error: '缺少会话 ID' };
   if (runs.has(sessionId)) return { success: false, error: '该会话正在运行，请先停止' };
@@ -765,7 +900,7 @@ export async function startCukoRun(params: StartRunParams): Promise<{ success: b
     return { success: false, error: err?.message || '读取会话失败' };
   }
   if (!session) return { success: false, error: '会话不存在' };
-  if (!session.provider_id || !session.model_id) return { success: false, error: '尚未选择模型，请先配置' };
+  if (!session.provider_id || !session.model_id) return { success: false, error: '尚未选择模型，请先配置', code: 'no-model' };
 
   let provider: any;
   try {
@@ -773,23 +908,26 @@ export async function startCukoRun(params: StartRunParams): Promise<{ success: b
   } catch (err: any) {
     return { success: false, error: err?.message || '读取 Provider 失败' };
   }
-  if (!provider || !provider.base_url) return { success: false, error: 'Provider 不存在，请重新配置' };
+  if (!provider || !provider.base_url) return { success: false, error: 'Provider 不存在，请重新配置', code: 'provider-missing' };
   // [261123-q4h7tn-cuko-openai] 库里的密钥是密文，用前解密；解不开就明确报错，不要拿空密钥去撞 401
   let providerApiKey = '';
   if (provider.api_key) {
     try {
       providerApiKey = await decryptSecret(provider.api_key);
     } catch (err: any) {
-      return { success: false, error: '无法解密 API 密钥：' + String((err && err.message) || err) + '（可能在设置页重新填写）' };
+      return { success: false, error: '无法解密 API 密钥：' + String((err && err.message) || err) + '（可能在设置页重新填写）', code: 'api-key' };
     }
   }
+  // [261126-q7mxk2-cuko-message-queue] 解密期间可能已有别的运行开始（队列续发 / 重复发送），再查一次
+  if (runs.has(sessionId)) return { success: false, error: '该会话正在运行，请先停止' };
 
   const input = Array.isArray(params.input) ? params.input.filter((p) => p && typeof p.type === 'string') : [];
   if (input.length === 0) return { success: false, error: '消息内容为空' };
 
   const protocol = normalizeProtocol(provider.protocol);
   const providerSessionId = session.provider_session_id || '';
-  const projectDir = session.project_dir || '';
+  // [261127-w3pd8n-cuko-default-workspace] 没绑定工作区就用默认目录，保证第一条消息带系统提示词
+  const projectDir = ensureSessionProjectDir(db, session);
   let firstInput: CukoRunInputPart[] = input;
   if (protocol === 'openai') {
     // [261123-q4h7tn-cuko-openai] 用户消息由主进程落库并固定原文（第一条拼上系统提示词）
@@ -829,6 +967,14 @@ export async function startCukoRun(params: StartRunParams): Promise<{ success: b
     windowId: typeof params.windowId === 'number' ? params.windowId : null,
   };
 
+  // [261126-q7mxk2-cuko-message-queue] 用户手动发送 → 恢复暂停的队列；队列发起 → 把这条用户消息推给界面
+  if (params.fromQueue) {
+    if (params.userMessage && params.userMessage.id) {
+      emit({ type: 'user-message', sessionId, messageId: params.userMessage.id, content: String(params.userMessage.content ?? ''), source: 'queue' });
+    }
+  } else {
+    cukoQueue.resume(sessionId);
+  }
   runs.set(sessionId, run);
   // 不 await：IPC 立即返回，循环在后台继续跑（窗口关了也跑）
   void runLoop(run);
@@ -912,7 +1058,7 @@ export async function continueAfterSwitch(params: ContinueAfterSwitchParams): Pr
     aborted: false,
     finished: false,
     providerSessionId: session.provider_session_id,
-    projectDir: session.project_dir || '',
+    projectDir: ensureSessionProjectDir(db, session),
     baseUrl: provider.base_url,
     apiKey: providerApiKey,
     modelId: session.model_id,
@@ -930,6 +1076,8 @@ export async function continueAfterSwitch(params: ContinueAfterSwitchParams): Pr
 export function cancelCukoRun(sessionId: string): { success: boolean; error?: string } {
   const run = runs.get(String(sessionId || ''));
   if (!run) return { success: false, error: '没有正在运行的任务' };
+  // [261126-q7mxk2-cuko-message-queue] 先暂停队列：这次停止后不自动发下一条，消息保留
+  cukoQueue.pause(run.sessionId);
   run.aborted = true;
   try { run.abort.abort(); } catch { /* ignore */ }
   return { success: true };
@@ -1437,7 +1585,7 @@ function switchToOpenAiModel(db: any, session: any, providerId: string, modelId:
   let systemPrompt = String(session.system_prompt || '').trim();
   const firstUser = rows.find((r) => r.role === 'user');
   if (firstUser && !firstUser.sent_role && !systemPrompt) {
-    systemPrompt = buildSystemPromptText(String(session.project_dir || ''));
+    systemPrompt = buildSystemPromptText(ensureSessionProjectDir(db, session));
     if (systemPrompt) persistSystemPrompt(sessionId, systemPrompt);
   }
 

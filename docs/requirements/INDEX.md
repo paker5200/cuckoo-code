@@ -42,5 +42,7 @@
 | 261108-sse2 | fix | [适配 DeepSeek 新版 SSE 流（命名事件 + 正文提取为 0）](./261108-sse2-deepseek-sse-v2.md) | doing | fix/261108-sse-stream-v2 | 2026-11-08 |
 | 261109-8ms69z-cuko-api | feature | [Cuko API 客户端与独立工作窗口](./261109-8ms69z-cuko-api.md) | done | feat/261109-8ms69z-cuko-api | 2026-11-17 |
 | 261123-q4h7tn-cuko-openai | feature | [Cuko 接入 OpenAI 兼容接口（Chat Completions）](./261123-q4h7tn-cuko-openai.md) | review | feat/261123-q4h7tn-cuko-openai | 2026-11-24 |
+| 261126-q7mxk2-cuko-message-queue | feature | [Cuko 消息发送队列与插话](./261126-q7mxk2-cuko-message-queue.md) | done | feat/261126-q7mxk2-cuko-message-queue | 2026-11-26 |
+| 261127-w3pd8n-cuko-default-workspace | fix | [Cuko 小问题修复（默认工作区 / 启动只开 Cuko / 未选模型弹窗）](./261127-w3pd8n-cuko-default-workspace.md) | done | fix/261127-w3pd8n-cuko-default-workspace | 2026-11-27 |
 
-共 37 个需求。
+共 39 个需求。
