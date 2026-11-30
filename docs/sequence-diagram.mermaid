@@ -1,0 +1,33 @@
+sequenceDiagram
+    autonumber
+    participant Hook as onTaskIdle
+    participant E as Events
+    participant W as PostSendIdleWaiter
+    participant Chat as sendToChat
+    participant API as BridgeApi
+    participant IPC as SessionIpc
+    participant PP as ProjectProgress
+    participant PC as ProjectContext
+
+    Hook->>E: 阈值达到，checkAutoCompact()
+    E->>E: autoCompactTriggering=true，清除 pending guide
+    E->>W: createPostSendIdleWaiter(300000, subscribe)
+    Note over W: 投递前已订阅，accepting=false
+    E->>Chat: sendToChat(v4归档消息, afterSent)
+    Chat->>Chat: triggerSend()
+    Chat->>W: afterSent → markSent(taskIdleSeq)
+    Note over W: 启动计时，仅接受 seq > sentSeq
+    Chat-->>E: true
+    Hook->>E: 归档任务完成，taskIdleSeq+1
+    E->>W: fire(newSeq)
+    W-->>E: wait=true
+    E->>E: archiveStatus=archived，markGuidedDir
+    E->>API: newConversationWithProgress(dir, archived)
+    API->>IPC: invoke(new-conversation-with-progress, payload)
+    IPC->>PP: ensureProgressFolder(dir)（已有文件不覆盖）
+    IPC->>PP: buildProgressInstruction(dir, archived)
+    PP-->>IPC: “本次进度已归档”指令
+    IPC->>IPC: loadURL(home + projectDir)
+    IPC->>PC: did-finish-load 后 initProject(..., instruction)
+    PC->>PC: buildPrompt(extraPrompt=instruction)
+    PC-->>IPC: 新对话从下一步自动继续

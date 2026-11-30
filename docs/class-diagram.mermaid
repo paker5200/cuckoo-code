@@ -1,0 +1,103 @@
+classDiagram
+    class ProgressArchiveStatus {
+        <<union>>
+        archived
+        stale
+    }
+
+    class ProgressInjectionState {
+        <<union>>
+        complete
+        degraded
+        read_required
+    }
+
+    class EnsureResult {
+        +string folder
+        +boolean created
+        +string[] createdFiles
+    }
+
+    class ProgressSectionResult {
+        +string text
+        +ProgressInjectionState state
+        +boolean needsStatusRead
+        +number rulesChars
+        +number statusChars
+        +number statusLines
+        +string reason
+    }
+
+    class ProjectProgress {
+        <<service>>
+        +ensureProgressFolder(projectDir) EnsureResult
+        +renderProgressSection(input) ProgressSectionResult
+        +buildProgressSection(projectDir) string
+        +buildProgressInstruction(projectDir, archiveStatus) string
+        +normalizeProgressArchiveStatus(value) ProgressArchiveStatus
+    }
+
+    class PromptBuilder {
+        <<service>>
+        +buildPrompt(options) PromptResult
+    }
+
+    class ProjectContext {
+        <<service>>
+        +sendSystemPrompt(ctx, dir, isCompaction, extraPrompt) Promise
+        +initProject(skipPrompt, ctx, dir, isCompaction, extraPrompt) Promise
+    }
+
+    class ProgressHandoff {
+        <<pure module>>
+        +buildProgressGuideMessage(folder) string
+        +buildProgressArchiveMessage(projectDir) string
+        +createPostSendIdleWaiter(timeoutMs, subscribe) PostSendIdleWaiter
+    }
+
+    class PostSendIdleWaiter {
+        +Promise~boolean~ wait
+        +markSent(sentSeq) void
+        +cancel() void
+    }
+
+    class Events {
+        <<renderer orchestration>>
+        +flushProgressThenNewChat() Promise
+        +triggerNewChatWithProgress(archiveStatus) Promise
+        +maybeInjectProgressGuide() Promise
+        +checkAutoCompact() void
+    }
+
+    class BridgeApi {
+        <<preload adapter>>
+        +newConversationWithProgress(projectDir, archiveStatus) Promise
+    }
+
+    class SessionIpc {
+        <<main process>>
+        +new_conversation_with_progress(payload) Promise
+        +ensure_progress_folder(projectDir) Promise
+        +context_exhausted_continue(payload) Promise
+    }
+
+    class Compaction {
+        <<service>>
+        +runCompaction(projectDir) Promise
+        +checkPendingInit() void
+    }
+
+    PromptBuilder --> ProjectProgress : 构建并附加进度章节
+    ProjectContext --> PromptBuilder : 传入 extraPrompt
+    SessionIpc --> ProjectProgress : 确保文件并生成接续指令
+    SessionIpc --> ProjectContext : 导航后初始化
+    Events --> ProgressHandoff : 生成文案并等待新 idle
+    Events --> ProgressArchiveStatus : 传递归档结果
+    Events --> BridgeApi : 请求自动新对话
+    BridgeApi --> SessionIpc : IPC invoke
+    Compaction --> BridgeApi : 初始化压缩后新会话
+    ProjectProgress ..> ProgressArchiveStatus : 定义与消费
+    ProjectProgress ..> ProgressInjectionState : 输出注入状态
+    ProjectProgress ..> EnsureResult : 返回创建结果
+    ProjectProgress ..> ProgressSectionResult : 返回渲染元数据
+    ProgressHandoff ..> PostSendIdleWaiter : 创建
