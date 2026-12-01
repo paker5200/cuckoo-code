@@ -357,7 +357,7 @@
 4. 项目进度升级为 v4；不恢复旧文件结构、固定 git 抽查、自动唤醒或每轮提醒。验证结果只在实际执行后记录。
 5. 最终验收（QA 独立执行，验收 HEAD `61139db`）：专项 4 文件 45/45，关键 Cuko 11 文件 174/174；全量 120 文件 / 1233 用例中 1224 通过、9 失败，均与纯上游 v0.9.4 相同，新增失败 0；五步编译链、类型检查、NSIS 打包、asar 校验和启动冒烟均通过。
 6. P3 修复：`64da23e` 统一已引导目录比较键（正反斜杠与尾分隔符等价），`0dd8efa` 补充不同目录不相等测试；QA 已复核闭环。
-7. Windows 安装包：`cuckoo-code-flash-win-v0.9.4.exe`，254,668,039 字节，SHA512 `ZaION9hqMRsBJu4b7PO98wKXZAgB6Dzgy6FpLA7iyv36kdJb3CzXf65Rc+a8aLyLO9mUvtalD4kouq7ScTlSbA==`，与 `latest.yml` 一致，asar 已含 P3 修复。未创建 GitHub Release，本次仅完成本地打包验证。
+7. Windows 安装包：`cuckoo-code-flash-win-v0.9.4.exe`，254,668,038 字节，SHA512 `ReczM3ruAwLTb+rDW+G3L1rhou0msBKm6w/VaYkiLAk2QihjZWKRlMXKEzjLi32U5zIou28lqy+P9PO+8ZQPdQ==`，与 `latest.yml` 一致；blockmap 266,942 字节；基于 `c78f177` 树构建并已包含 `0dd8efa` 测试，asar 已含 P3 修复。未创建 GitHub Release，本次仅完成本地打包验证。
 8. 基线：本记录提交后创建 `flash-v0.9.4` annotated tag；不移动 `flash-v0.8.7` 或旧基线。
 
 ---
