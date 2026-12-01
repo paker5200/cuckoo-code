@@ -21,6 +21,7 @@ import {
   buildProgressGuideMessage,
   createPostSendIdleWaiter,
   joinFsPath,
+  normalizeProgressDirKey,
 } from './progress-handoff.js';
 import type { ProgressArchiveStatus } from '../session/project-progress.js';
 
@@ -355,12 +356,14 @@ function readGuidedDirs(): string[] {
   } catch (_) { return []; }
 }
 function hasGuidedDir(dir: string): boolean {
-  return readGuidedDirs().indexOf(dir) !== -1;
+  const key = normalizeProgressDirKey(dir);
+  return readGuidedDirs().some((saved) => normalizeProgressDirKey(saved) === key);
 }
 function markGuidedDir(dir: string): void {
   try {
+    const key = normalizeProgressDirKey(dir);
     const arr = readGuidedDirs();
-    if (arr.indexOf(dir) === -1) {
+    if (!arr.some((saved) => normalizeProgressDirKey(saved) === key)) {
       arr.push(dir);
       localStorage.setItem(GUIDED_DIRS_KEY, JSON.stringify(arr));
     }

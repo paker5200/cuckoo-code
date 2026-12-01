@@ -3,6 +3,7 @@ import { afterEach, beforeEach, test, vi } from 'vitest';
 import assert from 'node:assert';
 import {
   joinFsPath,
+  normalizeProgressDirKey,
   buildProgressGuideMessage,
   buildProgressArchiveMessage,
   createPostSendIdleWaiter,
@@ -19,6 +20,12 @@ afterEach(() => {
 test('joinFsPath 去尾部分隔符并统一正斜杠', () => {
   assert.strictEqual(joinFsPath('F:/project/', 'STATUS.md'), 'F:/project/STATUS.md');
   assert.strictEqual(joinFsPath('F:/project\\', '项目进度'), 'F:/project/项目进度');
+});
+
+test('已引导目录比较键统一 Windows 反斜杠和尾部分隔符', () => {
+  assert.strictEqual(normalizeProgressDirKey('F:\\p\\项目进度'), 'F:/p/项目进度');
+  assert.strictEqual(normalizeProgressDirKey('F:/p/项目进度/'), 'F:/p/项目进度');
+  assert.strictEqual(normalizeProgressDirKey('F:\\p\\项目进度'), normalizeProgressDirKey('F:/p/项目进度'));
 });
 
 test('首次引导使用五文件 v4，不要求无条件读取 RULES', () => {

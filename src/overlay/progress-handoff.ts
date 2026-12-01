@@ -18,6 +18,11 @@ function joinFsPath(dir: string, name: string): string {
   return String(dir).replace(/[\\/]+$/, '') + '/' + name;
 }
 
+/** 已引导目录的比较键：统一分隔符并去掉尾部分隔符，避免 Windows 路径键不一致。 */
+function normalizeProgressDirKey(dir: string): string {
+  return String(dir || '').replace(/\\/g, '/').replace(/\/+$/, '');
+}
+
 /** 首次维护引导：只在已有明确用户任务时建立目标锚点。 */
 function buildProgressGuideMessage(folder: string): string {
   return [
@@ -101,6 +106,7 @@ function createPostSendIdleWaiter(
 
 export {
   joinFsPath,
+  normalizeProgressDirKey,
   buildProgressGuideMessage,
   buildProgressArchiveMessage,
   createPostSendIdleWaiter,
