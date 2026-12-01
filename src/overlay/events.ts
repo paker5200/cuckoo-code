@@ -16,6 +16,13 @@ import { makeFabDraggable } from './fab.js';
 import { pickContinuePrompt } from '../infra/continue-prompt-pool.js';
 import { getProviderByUrl } from '../providers/registry.js';
 import { createTpsMeter, formatTps } from './tps.js';
+import {
+  buildProgressArchiveMessage,
+  buildProgressGuideMessage,
+  createPostSendIdleWaiter,
+  joinFsPath,
+} from './progress-handoff.js';
+import type { ProgressArchiveStatus } from '../session/project-progress.js';
 
 // 回调注入（P4.2-A：overlay 不依赖 bridge）
 let hooks: {
@@ -360,33 +367,19 @@ function markGuidedDir(dir: string): void {
   } catch (_) {}
 }
 
-// ========== 「任务空闲」等待器 ==========
-// 自动开启新对话时，需"先让 AI 更新进度、等它写完"再开新对话。
-// onTaskIdle 是注册式回调，这里提供 Promise 化的"等下一次空闲"。
-let taskIdleWaiters: Array<() => void> = [];
-function waitForNextTaskIdle(timeoutMs: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    let done = false;
-    const fire = () => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      taskIdleWaiters = taskIdleWaiters.filter((w) => w !== fire);
-      resolve(true);
-    };
-    const timer = setTimeout(() => {
-      if (done) return;
-      done = true;
-      taskIdleWaiters = taskIdleWaiters.filter((w) => w !== fire);
-      resolve(false); // 超时
-    }, timeoutMs);
-    taskIdleWaiters.push(fire);
-  });
+// ========== 「任务空闲」单调序号与订阅 ==========
+// 等待器在归档发送前订阅，afterSent 记录基线；只接受其后新的 idle。
+let taskIdleSeq = 0;
+let taskIdleListeners = new Set<(seq: number) => void>();
+function subscribeTaskIdle(fire: (seq: number) => void): () => void {
+  taskIdleListeners.add(fire);
+  return () => { taskIdleListeners.delete(fire); };
 }
-function resolveTaskIdleWaiters(): void {
-  const ws = taskIdleWaiters;
-  taskIdleWaiters = [];
-  for (const w of ws) { try { w(); } catch (_) { /* ignore */ } }
+function dispatchTaskIdle(): void {
+  taskIdleSeq += 1;
+  for (const fire of Array.from(taskIdleListeners)) {
+    try { fire(taskIdleSeq); } catch (_) { /* ignore */ }
+  }
 }
 
 /** 读 localStorage 中的上下文策略（含旧配置迁移） */
@@ -487,85 +480,68 @@ function checkAutoCompact() {
  */
 const FLUSH_PROGRESS_TIMEOUT_MS = 300000;
 
-/**
- * 拼接路径（渲染进程不可用 node:path，统一用正斜杠，Windows 亦可识别）
- * @param dir 目录
- * @param name 文件名
- * @returns 拼接后的路径
- */
-function joinFsPath(dir: string, name: string): string {
-  return String(dir).replace(/[\\/]+$/, '') + '/' + name;
-}
-
 async function flushProgressThenNewChat(): Promise<void> {
   const projectDir = state.currentProjectDir;
-  // 无项目目录：没有进度文件可更新，直接开新对话
   if (!projectDir) {
-    await triggerNewChatWithProgress();
+    await triggerNewChatWithProgress('stale');
     return;
   }
   const folder = joinFsPath(projectDir, '项目进度');
-  // 清除可能残留的"待注入引导"标志：本次归档指令已覆盖其作用，避免 AI 回复后重复注入
+  // 本次归档承担目标初始化职责；五次投递均失败并中止时恢复此标志。
+  const pendingGuide = readPendingProgressGuide();
   clearPendingProgressGuide();
+  const waiter = createPostSendIdleWaiter(FLUSH_PROGRESS_TIMEOUT_MS, subscribeTaskIdle);
+  let archiveStatus: ProgressArchiveStatus = 'stale';
   try {
     console.log('[Cuckoo NewChat] 先发指令让 AI 更新进度文件，再开新对话');
     showToast('正在让 AI 更新项目进度文件...', 4000);
-    const msg =
-      '【自动开启新对话前的进度归档】' + String.fromCharCode(10) +
-      '当前对话即将因上下文过长而开启新对话，新对话只能看到「项目进度/STATUS.md」。请现在按「收尾」规则归档（只改下面这些，别的不用动）：' + String.fromCharCode(10) +
-      '1. **整份覆盖 STATUS.md**（≤ 80 行）：写清 正在做 / 做到哪了 / 下一步（具体到文件或函数）；本对话已完成的待办直接删除；新踩的坑写进「已知的坑」。' + String.fromCharCode(10) +
-      '2. **挂起**：用户要求暂缓/放弃的任务移到 STATUS.md 的「已挂起」并写明原因。' + String.fromCharCode(10) +
-      '3. **LOG.md 追加一行**：- YYYY-MM-DD 本对话完成了什么（不要先读 LOG.md）；有重要选择才往 DECISIONS.md 追加一行。' + String.fromCharCode(10) +
-      '4. 不写交接笔记；总目标没变就不要改 GOAL.md。' + String.fromCharCode(10) +
-      '规则详见 ' + joinFsPath(folder, 'RULES.md') + '（系统提示词里已有「## 项目进度」就不用再读）。' + String.fromCharCode(10) +
-      '**注意：你必须真实调用文件写入工具来更新上述文件，仅仅口头回复“进度已更新”不算完成。**' + String.fromCharCode(10) +
-      '真实更新完成后，回复一句"进度已更新"即可。';
-
+    const msg = buildProgressArchiveMessage(projectDir);
     let sent = false;
-    let waitIdleResolve: (val: boolean) => void = () => {};
-    const waitIdlePromise = new Promise<boolean>((resolve) => { waitIdleResolve = resolve; });
 
-    // 重试机制：最多 5 次，每次间隔 10 秒
+    // 最多 5 次、间隔 10 秒；等待器在首次投递前已订阅。
     for (let attempt = 1; attempt <= 5; attempt++) {
       const ok = await sendToChat(msg, '系统提示词', undefined, () => {
-        // 消息真正投递后，延迟 1 秒再注册任务空闲监听。
-        // 这样可以漏掉发送瞬间可能产生的残留 idle 信号，防止“秒跳转”
-        setTimeout(() => {
-          waitForNextTaskIdle(FLUSH_PROGRESS_TIMEOUT_MS).then(waitIdleResolve);
-        }, 1000);
+        waiter.markSent(taskIdleSeq);
       });
-
       if (ok) {
         sent = true;
         break;
       }
       console.log(`[Cuckoo NewChat] 进度归档指令发送失败，10秒后重试 (第 ${attempt}/5 次)...`);
       showToast(`归档指令发送失败，10秒后重试 (${attempt}/5)`, 3000);
-      if (attempt < 5) {
-        await new Promise(r => setTimeout(r, 10000));
-      }
+      if (attempt < 5) await new Promise((resolve) => setTimeout(resolve, 10000));
     }
 
     if (!sent) {
+      waiter.cancel();
+      if (pendingGuide) setPendingProgressGuide(pendingGuide);
       console.error('[Cuckoo NewChat] 连续 5 次发送归档指令失败，中止自动新对话');
       showToast('归档指令发送失败，已中止自动新对话，请检查页面是否正常', 5000);
-      return; // 中止，不跳转
+      return;
     }
 
-    const finished = await waitIdlePromise;
-    console.log('[Cuckoo NewChat] 进度更新' + (finished ? '完成，开新对话' : '等待超时（照常开新对话）'));
-    if (!finished) showToast('进度更新超时，仍将开启新对话', 4000);
+    const finished = await waiter.wait;
+    archiveStatus = finished ? 'archived' : 'stale';
+    // 只有确认本次归档结束后，才视为归档消息已覆盖首次引导职责。
+    if (finished) markGuidedDir(folder);
+    console.log('[Cuckoo NewChat] 进度归档结果=' + archiveStatus);
+    if (!finished) showToast('进度归档超时，将开启新对话并明确提示可能使用上次进度', 5000);
   } catch (err: any) {
-    console.error('[Cuckoo NewChat] 更新进度失败，照常开新对话:', err && err.message);
+    waiter.cancel();
+    archiveStatus = 'stale';
+    console.error('[Cuckoo NewChat] 更新进度异常，使用旧进度降级续接:', err && err.message);
+    showToast('进度归档异常，将开启新对话并明确提示可能使用上次进度', 5000);
   }
-  await triggerNewChatWithProgress();
+  await triggerNewChatWithProgress(archiveStatus);
 }
 
 /**
  * 触发「自动开启新对话」：调主进程 IPC，创建/校验项目进度文件夹并开新对话。
  * 若未选项目目录，则提示并放弃。
  */
-async function triggerNewChatWithProgress(): Promise<void> {
+async function triggerNewChatWithProgress(
+  archiveStatus: ProgressArchiveStatus = 'stale',
+): Promise<void> {
   const projectDir = state.currentProjectDir;
   if (!projectDir) {
     showToast('未选择项目目录，无法自动开启新对话（请先初始化项目）', 5000);
@@ -577,12 +553,15 @@ async function triggerNewChatWithProgress(): Promise<void> {
     return;
   }
   try {
-    const r = await api.newConversationWithProgress(projectDir);
+    const r = await api.newConversationWithProgress(projectDir, archiveStatus);
     if (r && r.success) {
-      const tip = r.created
+      const folderTip = r.created
         ? '项目位置已有：项目进度 文件夹（本次新建：' + ((r.createdFiles || []).join('、') || '目录结构') + '）'
         : '项目位置已有：项目进度 文件夹';
-      showToast(tip, 5000);
+      const archiveTip = archiveStatus === 'archived'
+        ? '本次进度已归档，正在自动接续；'
+        : '本次归档未确认完成，可能使用上次进度；';
+      showToast(archiveTip + folderTip, 5000);
     } else {
       showToast('自动开启新对话失败：' + ((r && r.error) || '未知错误'), 5000);
     }
@@ -601,17 +580,7 @@ async function maybeInjectProgressGuide(): Promise<void> {
   if (!folder) return;
   clearPendingProgressGuide(); // 先清除，避免重复注入
   try {
-    const msg =
-      '【项目进度文件夹已启用】' + String.fromCharCode(10) +
-      '项目目录下已有「项目进度」文件夹：' + folder + String.fromCharCode(10) +
-      '请从本次对话的上下文里判断总目标，并开始维护以下文件（规则详见 ' + joinFsPath(folder, 'RULES.md') + '，请先读一遍）：' + String.fromCharCode(10) +
-      '- GOAL.md：最开始的完整目标（原始需求尽量一字不差 / 交付物 / 验收标准 / 不做什么）' + String.fromCharCode(10) +
-      '- STATUS.md：当前状态（里程碑 / 当前任务 / 下一步 / 待办 / 已知的坑 / 项目速查），完成一项待办就整份覆盖' + String.fromCharCode(10) +
-      '- LOG.md：每完成一项追加一行流水（只写不读）' + String.fromCharCode(10) +
-      '- DECISIONS.md：重要决策，每条一行' + String.fromCharCode(10) +
-      '注意：GOAL.md 记的是**最开始那个完整目标**，不要用后续的零散选择/确认去覆盖它；' +
-      '方案选择、技术决策请记到 DECISIONS.md。' + String.fromCharCode(10) +
-      '若本对话目前还没有明确任务，就先别写，等任务明确了再记录。';
+    const msg = buildProgressGuideMessage(folder);
     const ok = await sendToChat(msg, '系统提示词');
     if (!ok) {
       // [定制-flash] 修复 P1：投递失败必须把"待注入"标志放回去，
@@ -647,17 +616,18 @@ function startTokenCounter() {
     }
     updateConversationTokenDisplay();
   });
-  // 任务空闲（工具循环结束）：先唤醒等待器，再注入"待处理的进度引导"，最后检查自动压缩
+  // 任务空闲：先递增序号并分发；归档/压缩期间不注入引导、不二次触发。
   hooks.onTaskIdle?.(() => {
-    resolveTaskIdleWaiters();
-    
+    dispatchTaskIdle();
+    if (autoCompactTriggering) return;
+
     // 判断本次空闲是否会触发“自动开启新对话”的归档
     const mode = readContextMode();
     const thresholdTokens = autoCompactThresholdWan * 10000;
     const willNewChat = (mode === 'new-chat' && serverTokenUsage && typeof serverTokenUsage.accumulatedTokens === 'number' && serverTokenUsage.accumulatedTokens >= thresholdTokens);
 
     if (willNewChat) {
-      // 如果即将开启新对话，跳过引导注入，直接走归档检查，避免两条消息并发抢占输入框
+      // 归档消息自身补全 GOAL/锚点，跳过首次引导，避免两条消息并发。
       checkAutoCompact();
     } else {
       maybeInjectProgressGuide().finally(() => checkAutoCompact());

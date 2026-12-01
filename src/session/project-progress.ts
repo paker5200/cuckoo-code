@@ -1,20 +1,8 @@
 /**
- * 项目进度文件夹：自动创建、默认模板、注入提示词
+ * 项目进度 v4：五文件模板、有界注入和自动新对话接续指令。
  *
- * [定制-flash v2 2026-11-24] 精简为「单状态文件」结构：
- *   - 新对话开工 0 次读文件：RULES.md + STATUS.md 由 prompt-builder 自动注入系统提示词
- *   - 收尾只覆盖 STATUS.md 一个文件 + 往 LOG.md 追加一行
- *
- * 结构：
- *   项目进度/
- *   ├── RULES.md      进度规则（自动注入；可按项目修改）
- *   ├── STATUS.md     当前状态（自动注入；AI 收尾时整份覆盖，≤ 80 行）
- *   ├── GOAL.md       原始需求 / 交付物 / 验收标准 / 不做什么（需要时才读）
- *   ├── DECISIONS.md  重要决策，每条一行（需要时才读）
- *   └── LOG.md        工作流水，只追加不读
- *
- * 旧版文件（AI_CONTEXT.md / PROGRESS.md / TODO.md / 交接笔记/）不再创建，也不再被任何指令引用。
- * 注意：本文件刻意不用模板字符串和反斜杠转义，换行统一用 NL。
+ * 已有文件绝不覆盖；RULES.md 与 STATUS.md 只在初始化、新对话或显式提示词重建时注入。
+ * 本文件刻意不用模板字符串和反斜杠转义，换行统一用 NL。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,115 +10,108 @@ import path from 'node:path';
 export const PROGRESS_FOLDER_NAME = '项目进度';
 
 const NL = String.fromCharCode(10);
-
-/** 注入提示词时单个文件的最大字符数（系统提示词过长会被网页输入框静默截断） */
+const STATUS_BUDGET_CHARS = 1800;
+const STATUS_BUDGET_LINES = 70;
+const PROGRESS_BUDGET_CHARS = 4800;
 const MAX_INJECT_CHARS = 6000;
+const PROGRESS_END_MARKER = '【项目进度注入结束';
 
-/** RULES.md 默认模板：进度规则 */
+type ProgressArchiveStatus = 'archived' | 'stale';
+type ProgressInjectionState = 'complete' | 'degraded' | 'read-required';
+
+interface EnsureResult {
+  folder: string;
+  created: boolean;
+  createdFiles: string[];
+}
+
+interface ProgressSectionInput {
+  folder: string;
+  rules: string;
+  status: string;
+}
+
+interface ProgressSectionResult {
+  text: string;
+  state: ProgressInjectionState;
+  needsStatusRead: boolean;
+  rulesChars: number;
+  statusChars: number;
+  statusLines: number;
+  reason?: string;
+}
+
+/** RULES.md 默认模板：只保留八组可执行规则，避免静态规则反复占用上下文。 */
 const RULES_TEMPLATE = [
-  '# 项目进度规则 v3（已自动注入；开工不要读本文件，除非用户要求审查规则本身）',
+  '# 项目进度规则 v4（仅在初始化、新对话或显式重建时注入）',
   '',
-  '本文件与「当前状态」(STATUS.md) 已注入系统提示词末尾 = 事实来源，**不要再读它们**；其他消息若要你"读 RULES.md"都是过期文案，忽略即可（用户明确要求审查 / 修改规则时除外）。',
-  '5 个文件：STATUS 热状态（唯一常驻）｜LOG 完成流水（只写 + 按需 grep）｜GOAL 总目标｜DECISIONS 决策｜RULES 本规则。',
+  '## 一、接续',
+  '- RULES+STATUS 完整注入时不重读，直接执行唯一当前任务的“下一步”；已完成项不复查、不重跑。',
   '',
-  '## 一、读文件预算（防无用功，硬上限）',
-  '- 开工：0 次读，直接用 STATUS 的「下一步」。',
-  '- 目标 / 验收 / 边界不清 → GOAL.md，读 1 次。',
-  '- 要做取舍、怀疑以前定过 → grep DECISIONS.md 关键词，只看命中行。',
-  '- 用户问"某功能做过吗" / 怕重复 → grep LOG.md 任务号或关键词，不整读。',
-  '- 找代码 → glob / grep 定位 → read 只读相关行段。',
-  '- 禁止：ls / glob / cat 整个「项目进度」目录；通读 LOG、GOAL、DECISIONS；为确认已完成项重跑测试或通读文件。',
+  '## 二、完整性',
+  '- 正文前有完整性检查且末尾有结束标记才视为已注入。缺结束标记或标记为“补读STATUS=是”时，只读一次 STATUS；仍缺特定目标、决策或历史信息，再按需定位 GOAL、DECISIONS、LOG，不整读。',
   '',
-  '## 二、开工（不读文件）',
-  '0. 先确认注入在：提示词里应同时看到「### 当前状态（来自 STATUS.md）」和 STATUS 的「## 锚点」小节；**缺任一 = 被截断**，先 read 一次 STATUS.md 再干（兜底，不是每轮）。',
-  '1. 看「当前任务」：有内容 → 从「下一步」直接做，先干不要问。',
-  '2. 用户本轮提了新任务 → 先登记（发任务号、标来源），再决定插哪；被打断的当前任务回「待办」首行，不丢。',
-  '3. 「当前任务」「待办」都空 → 分两种，别混：',
-  '   - **STATUS「GOAL 状态」= 未定稿 / 验收未填齐** → 说明"项目尚未启动：GOAL 未填"，还缺什么、等任务。**这不是完工**，不许报"已交付"。',
-  '   - **GOAL 已定稿 + 验收非空全勾 + 用户确认** → 说明"任务已全部完成" + 一句交付摘要。',
+  '## 三、工作区检查',
+  '- 默认不执行 git 检查；仅下一步依赖工作区状态或记录与实际现象冲突时，做与下一步直接相关的最小检查。',
   '',
-  '## 三、任务台账（大项目靠这个不丢任务）',
-  '- 任务号 T001 递增，存 STATUS 头部「下个任务号」。**先有号，再动手**；号只增不复用。',
-  '- 来源标签：`[用户]` 用户明确提的；`[建议]` 你自己想到的。**[建议] 只能记，不能做**，用户点头后才改成 [用户]。',
-  '- 一个任务在同一时刻只出现在一处：当前任务 / 待办 / 阻塞挂起 / 已完成编号段。',
-  '- 完成即离开 STATUS：删掉该行 + LOG 追加一行（带任务号），不留勾、不另建完成清单。',
-  '- 「已完成」编号段 = **全项目累计、永不裁剪**，只写编号；里程碑做完时往 LOG 追加 `[M1 完成] T001–T011`。',
-  '- 大项目分层：STATUS 只列当前里程碑的任务，其余里程碑一行写范围，做到再展开。',
+  '## 四、任务台账',
+  '- 任务号只增不复用；[建议] 不自动执行；WIP=1；同一任务只存在于当前、待办、阻塞 / 挂起或完成记录之一。',
   '',
-  '## 四、干活纪律（防跑偏）',
-  '- **WIP=1**：同一时刻只做一件。做完先落盘，再从「待办」按顺序取下一件；不并行、不顺手做清单外的事。',
-  '- 动手前自检：这是哪项？在用户要求范围内吗？怎么验证？',
-  '- 持续工作 ≠ 扩大范围：想加的事写进「待办」标 [建议]，不执行。',
-  '- 范围铁律：用户说"分析 / 看下 / 说明 / 为什么" → 只给结论、不改文件；说了"修 / 改 / 实现 / 优化"才动手。',
-  '- 不碰「阻塞 / 挂起」，除非用户本轮明确要求；与「红线」冲突 → 先问，不动手。',
-  '- 每 2~3 步至少跑一次可验证动作（命令 / 测试 / 看输出），别连写代码不验证。',
-  '- **卡住就停，别硬试**：遇到无法突破的技术障碍（代码被压缩混淆无法定位、工具反复截断、缺必要信息或权限），**且**同一方法已连续 3 次无实质进展（能逐条说出这 3 次；预判失败不算一次；还有未试过的明显路径就不算）→ 停下来说明：卡点 / 已试方法 / 需要用户提供什么，**本轮不再调用工具**，等用户回复。',
-  '- 复用优先：新建文件 / 函数前先 glob / grep 同名同职责，避免重复实现。',
+  '## 五、STATUS',
+  '- 整份覆盖，常态 ≤1800 字符且 ≤70 行；当前里程碑完成项写“任务号 + 短摘要 + 结果”，早期历史可压缩为里程碑或编号范围。',
   '',
-  '## 五、小步落盘（长任务被截断也能接上）',
-  '触发（任一）：① 完成一项待办 ② 大范围改动 / 长命令前 ③ 连续约 10 次工具调用没落盘 ④ 用户提新任务 ⑤ 切里程碑。',
-  '做法：整份覆盖 STATUS.md，刷新「当前任务」的进度 / 下一步；写进本次代码块继续干，不为写进度单开一轮；无变化不写，一轮最多 1 次。',
+  '## 六、归档',
+  '- 完成任务、新增用户任务、切换里程碑或收到归档指令时更新 STATUS；LOG 只追加不预读，重要取舍才追加 DECISIONS。',
   '',
-  '## 六、收尾（整项完成 / 用户说"收尾" / 收到【自动开启新对话前的进度归档】）',
-  '归档指令说"只改这些、别的不动"是省略说法，**以本节为准，字段补齐**：',
-  '1. 整份覆盖 STATUS.md（≤70 行、≤1800 字符，保持标题结构）：删掉完成的待办；勾里程碑；更新「已完成」编号段、「下个任务号」、「GOAL 状态」、「下一步」。',
-  '2. 用户要求暂缓 / 放弃的任务 → 移到「阻塞 / 挂起」并写原因 + 恢复条件（不许直接删）。',
-  '3. LOG.md 追加（不要先读）：`- YYYY-MM-DD [任务号] [完成] 关键词：做了什么（文件）`；一次最多 5 行，多了合并。',
-  '4. 有取舍才追加 DECISIONS.md 一行：`- YYYY-MM-DD [决策号] 标题 ｜ 选 X 不选 Y ｜ 因为… ｜ 影响：模块`。',
-  '5. 总目标真变了才追加 GOAL.md「目标变更」一行，不覆盖原文；GOAL 首次定稿或变更后，同步把 STATUS 的「GOAL 状态」改成对应值（否则状态位僵在未定稿）。',
-  "6. 追加用 pwsh：Add-Content -LiteralPath '项目进度/LOG.md' -Encoding UTF8 -Value '一行'（文字不带单引号）。",
-  '7. 回复末尾一行：【进度】✅ 本次完成：… ｜ ▶ 下一步：… ｜ ⚠ 需用户处理：无',
+  '## 七、目标',
+  '- GOAL 保存原始完整目标，后续零散选择不得覆盖；GOAL 未定稿与全部完成必须区分，无当前任务且无待办时不得自行找活。',
   '',
-  '## 七、换会话（看到【自动开启的新对话】/【上下文交接提示】）',
-  '- 相信注入的 STATUS → 有 git 时 1 次 `git status --short`（必要时加 `git diff --stat`）→ 抽查 ≤2 个相关文件 → 从「下一步」直接干。',
-  '- 不扫盘、不通读代码、不复查已完成项、不重跑测试；要求确认就补一句「上下文交接已完成」。',
-  '',
-  '## 八、容量纪律',
-  '- **截断是"单文件各自 6000 字符"，不是合计**：两文件分别判定、分别从尾部截。故自我上限 RULES ≤3200 字符、STATUS ≤1800 且 ≤70 行，超了立刻瘦身。',
-  '- 整条提示词总量才是真约束（约 2 万字符）：过长会被输入框静默截断，截掉的正是最后的「## 项目进度」。故两文件**合计 ≤4800**，比两个单文件上限之和（5000）少 200，留缓冲；任一文件顶满时合计必然破线，要同时瘦另一个。',
-  '- 口径按**字符**计（中文 1 字 = 1 字符 ≈ 3 字节）；ls 看到的字节数会大 3 倍，别据此误判超限。',
-  '- 这 5 个文件缺任何一个，工具会按旧模板重建：发现是旧模板，按本规则写回再继续。',
+  '## 八、边界',
+  '- 不扫描整个进度目录，不通读 LOG、GOAL、DECISIONS，不主动恢复阻塞 / 挂起事项，不恢复自动唤醒和每轮持续工作提醒。',
 ].join(NL);
 
-/** STATUS.md 默认模板：当前状态 */
+/** STATUS.md 默认模板：固定标题供渲染器完整提取关键小节。 */
 const STATUS_TEMPLATE = [
-  '# 当前状态（收尾 / 小步落盘时整份覆盖；≤70 行、≤1800 字符；完成的待办直接删）',
+  '# 当前状态 v4（整份覆盖；≤70 行、≤1800 字符）',
+  '更新时间：YYYY-MM-DD HH:mm ｜ 下个任务号：T001',
   '',
-  '更新时间：YYYY-MM-DD ｜ 下个任务号：T001',
-  '',
-  '## 锚点（GOAL.md 的压缩版，每轮都守住）',
+  '## 锚点',
   '- 目标：',
-  '- GOAL 状态：未定稿（值只有两种：未定稿 ｜ 已定稿·验收 N 条全勾）',
-  '- 完成判据：GOAL 验收标准**非空**且全部勾选 + 用户确认（验收标准未写 = 不算完工）',
+  '- GOAL 状态：未定稿 ｜ 已定稿·验收 N 条全勾',
+  '- 完成判据：验收非空且全勾 + 用户确认',
   '- 红线（不做）：',
   '',
   '## 里程碑',
-  '- [ ] M1 （当前）',
+  '- [ ] M1（当前）：一句话范围',
   '',
-  '## 已完成（全项目累计，只记编号；明细 grep LOG，不在此展开）',
+  '## 当前里程碑已完成（任务号 + 短摘要 + 结果）',
+  '- （暂无；示例：T001 [完成] 完成XX配置｜结果：相关测试通过）',
+  '',
+  '## 较早完成（可压缩为里程碑/编号范围；无则写暂无）',
   '- （暂无）',
   '',
-  '## 当前任务（WIP=1，只能有一个；格式：任务 / 进度 / 下一步 三行）',
-  '- （空 —— 有任务才写）',
+  '## 当前任务（WIP=1；任务 / 进度 / 下一步必须齐全）',
+  '- （空；有任务时：T002 [用户] 一句话任务）',
+  '  - 进度：',
+  '  - 下一步：具体文件/函数/命令/交付动作',
   '',
-  '## 待办（格式：- [ ] T002 [用户] 一句话；按顺序取，只列当前里程碑）',
+  '## 待办（有序；只列当前里程碑）',
   '- （空）',
   '',
-  '## 阻塞 / 挂起（用户暂缓的也放这；格式：- T009 —— 卡点；恢复条件：…）',
+  '## 阻塞 / 挂起（原因 + 恢复条件）',
   '- （空）',
   '',
-  '## 已知的坑（≤8 行，过时的删）',
-  '- ',
+  '## 已知的坑（≤8 行，过时即删）',
+  '- （暂无）',
   '',
   '## 项目速查（≤6 行）',
   '- 技术栈：',
-  '- 命令（运行 / 测试 / 构建）：',
+  '- 命令：',
   '- 关键文件：',
 ].join(NL);
 
-/** GOAL.md 默认模板：任务总目标 */
 const GOAL_TEMPLATE = [
-  '# 总目标（目标 / 验收 / 边界不清时才读一次；平时看 STATUS 的「锚点」）',
+  '# 总目标（目标 / 验收 / 边界不清时才定位读取；平时看 STATUS 的「锚点」）',
   '',
   '> 记最开始那个完整目标，别用后续零散的确认去覆盖它；取舍进 DECISIONS.md，总目标真变了追加到文末。',
   '',
@@ -155,39 +136,233 @@ const GOAL_TEMPLATE = [
   '- （暂无）',
 ].join(NL);
 
-/** DECISIONS.md 默认模板 */
 const DECISIONS_TEMPLATE = [
-  '# 重要决策（只 grep 关键词，不整读；一条一行）',
+  '# 重要决策（只定位关键词，不整读；一条一行）',
   '',
   '格式（[决策号] 处填 D01 这类递增号）：- YYYY-MM-DD [决策号] 标题 ｜ 选 X 不选 Y ｜ 因为… ｜ 影响：模块/文件',
   '',
-  '规则：定了就不反复推翻；确要改，先看旧行的"因为"，再新写一行并在正文注明"取代 D0x"，说明旧决策为何失效。',
+  '规则：定了就不反复推翻；确要改，先看旧行的“因为”，再新写一行并在正文注明“取代 D0x”，说明旧决策为何失效。',
 ].join(NL);
 
-/** LOG.md 默认模板 */
 const LOG_TEMPLATE = [
-  '# 工作流水（只追加、只 grep，不整读）',
+  '# 工作流水（只追加、按需定位，不整读）',
   '',
-  '格式（一条一行，任务号必带，便于 grep）：[任务号] 处填 T001 这类递增号。',
+  '格式（一条一行，任务号必带）：[任务号] 处填 T001 这类递增号。',
   '- YYYY-MM-DD [任务号] [完成] 关键词：做了什么（涉及文件）',
   '- YYYY-MM-DD [任务号] [挂起] 原因；恢复条件',
   '- YYYY-MM-DD [坑] 现象 → 结论（试过没用的方案）',
 ].join(NL);
 
-interface EnsureResult {
-  /** 进度文件夹的绝对路径 */
-  folder: string;
-  /** 是否新建了文件夹或补齐了文件 */
-  created: boolean;
-  /** 本次新建的文件名列表 */
-  createdFiles: string[];
+/** 内置精简规则仅在自定义 RULES 超预算时用于降级，不回写用户文件。 */
+const COMPACT_RULES = [
+  '# 项目进度规则 v4（内置精简版）',
+  '- 关键 STATUS 完整时直接执行唯一当前任务的下一步；不重读 RULES/STATUS，不复查或重跑已完成项。',
+  '- 缺结束标记或标记要求补读时只读一次 STATUS；其他信息仅按需定位，不整读目录或 GOAL/DECISIONS/LOG。',
+  '- 默认不做 git 检查；仅下一步依赖工作区或记录冲突时做最小相关检查。',
+  '- WIP=1；[建议] 不自动执行；阻塞 / 挂起事项不主动恢复；无当前任务且无待办时不自行找活。',
+].join(NL);
+
+const KEY_SECTION_NAMES = [
+  '锚点',
+  '里程碑',
+  '当前里程碑已完成',
+  '已完成',
+  '较早完成',
+  '当前任务',
+  '待办',
+  '阻塞/挂起',
+] as const;
+
+interface StatusSection {
+  name: string;
+  text: string;
+}
+
+interface KeyStatus {
+  text: string;
+  sections: StatusSection[];
+  missing: string[];
+}
+
+function normalizeText(text: string): string {
+  const value = String(text || '');
+  return (value.charCodeAt(0) === 0xfeff ? value.slice(1) : value).trim();
+}
+
+function normalizeHeading(title: string): string {
+  return title.replace(/[（(].*$/, '').replace(/\s+/g, '').trim();
+}
+
+function findSection(sections: StatusSection[], name: string): StatusSection | undefined {
+  return sections.find((section) => section.name === name);
+}
+
+/** 按 Markdown 二级标题提取完整关键小节，不按字符切割任务或下一步。 */
+function extractKeyStatus(status: string): KeyStatus {
+  const lines = status.split(/\r?\n/);
+  const headings: Array<{ index: number; title: string }> = [];
+  for (let i = 0; i < lines.length; i++) {
+    const match = lines[i].match(/^##\s+(.+?)\s*$/);
+    if (match) headings.push({ index: i, title: match[1] });
+  }
+
+  const preambleEnd = headings.length > 0 ? headings[0].index : lines.length;
+  const preamble = lines.slice(0, preambleEnd).join(NL).trim();
+  const sections: StatusSection[] = [];
+  const wanted = new Set<string>(KEY_SECTION_NAMES);
+  for (let i = 0; i < headings.length; i++) {
+    const start = headings[i].index;
+    const end = i + 1 < headings.length ? headings[i + 1].index : lines.length;
+    const name = normalizeHeading(headings[i].title);
+    if (!wanted.has(name)) continue;
+    const text = lines.slice(start, end).join(NL).trim();
+    if (text) sections.push({ name, text });
+  }
+
+  const missing: string[] = [];
+  for (const required of ['锚点', '里程碑', '当前任务', '待办', '阻塞/挂起']) {
+    if (!findSection(sections, required)) missing.push(required);
+  }
+  if (!findSection(sections, '当前里程碑已完成') && !findSection(sections, '已完成')) {
+    missing.push('当前里程碑已完成/已完成');
+  }
+  const current = findSection(sections, '当前任务');
+  if (current && !/(?:^|\n)\s*-?\s*下一步\s*[：:]/.test(current.text)) missing.push('当前任务·下一步');
+
+  const text = [preamble, ...sections.map((section) => section.text)].filter(Boolean).join(NL + NL).trim();
+  return { text, sections, missing };
+}
+
+function makeEndMarker(state: ProgressInjectionState, needsStatusRead: boolean, reasons: string[]): string {
+  const reason = Array.from(new Set(reasons)).join('；').replace(/[|\r\n]+/g, '；');
+  return PROGRESS_END_MARKER + '｜状态=' + state + '｜补读STATUS=' + (needsStatusRead ? '是' : '否') +
+    (reason ? '｜原因=' + reason : '') + '】';
+}
+
+function assembleSection(
+  folder: string,
+  rules: string,
+  status: string,
+  rulesLabel: string,
+  state: ProgressInjectionState,
+  needsStatusRead: boolean,
+  reasons: string[],
+): string {
+  const parts: string[] = [
+    '---',
+    '## 项目进度（自动注入，按结束标记判断完整性）',
+    '',
+    '进度文件夹：' + folder,
+    '',
+  ];
+  if (rules) parts.push('### ' + rulesLabel, '', rules, '');
+  if (status) parts.push('### 当前状态（来自 STATUS.md）', '', status, '');
+  parts.push(makeEndMarker(state, needsStatusRead, reasons));
+  return parts.join(NL);
+}
+
+function readRequiredSection(folder: string, reasons: string[], includeStatus: string = ''): string {
+  const notice = [
+    '项目进度无法完整保留关键状态；不要依据残缺内容继续执行。',
+    '只补读一次 STATUS.md：' + path.join(folder, 'STATUS.md'),
+    '不得用头部截断内容代替完整状态；仍缺目标或决策时只定位读取特定信息。',
+  ].join(NL);
+  const status = includeStatus ? notice + NL + NL + includeStatus : notice;
+  return assembleSection(folder, '', status, '', 'read-required', true, reasons);
 }
 
 /**
- * 确保项目目录下存在「项目进度」文件夹及其文件。
- * 已存在的文件不覆盖（保护用户已有内容）。
- * @param projectDir 项目根目录
+ * 纯函数：渲染有界项目进度章节。关键小节要么完整保留，要么明确一次补读。
  */
+function renderProgressSection(input: ProgressSectionInput): ProgressSectionResult {
+  const folder = String(input.folder || '');
+  const rules = normalizeText(input.rules);
+  const status = normalizeText(input.status);
+  const statusLines = status ? status.split(/\r?\n/).length : 0;
+  const base = {
+    rulesChars: rules.length,
+    statusChars: status.length,
+    statusLines,
+  };
+  if (!status) {
+    return {
+      ...base,
+      text: readRequiredSection(folder, ['STATUS为空或未读取']),
+      state: 'read-required',
+      needsStatusRead: true,
+      reason: 'STATUS为空或未读取',
+    };
+  }
+
+  const keyStatus = extractKeyStatus(status);
+  const missingRules = !rules;
+  const withinNormalBudget = !missingRules && status.length <= STATUS_BUDGET_CHARS &&
+    statusLines <= STATUS_BUDGET_LINES &&
+    rules.length + status.length <= PROGRESS_BUDGET_CHARS &&
+    rules.length <= MAX_INJECT_CHARS && status.length <= MAX_INJECT_CHARS;
+  if (withinNormalBudget && keyStatus.missing.length === 0) {
+    return {
+      ...base,
+      text: assembleSection(folder, rules, status, '进度规则（来自 RULES.md）', 'complete', false, []),
+      state: 'complete',
+      needsStatusRead: false,
+    };
+  }
+
+  const reasons: string[] = [];
+  if (missingRules) reasons.push('RULES缺失或无法读取');
+  if (rules.length + status.length > PROGRESS_BUDGET_CHARS || rules.length > MAX_INJECT_CHARS) {
+    reasons.push('自定义RULES超预算');
+  }
+  if (status.length > STATUS_BUDGET_CHARS || statusLines > STATUS_BUDGET_LINES || status.length > MAX_INJECT_CHARS) {
+    reasons.push('STATUS超常态预算');
+  }
+  if (keyStatus.missing.length > 0) reasons.push('STATUS缺少关键小节：' + keyStatus.missing.join('、'));
+
+  if (!keyStatus.text) {
+    const reason = '关键小节缺失或为空';
+    return {
+      ...base,
+      text: readRequiredSection(folder, [...reasons, reason]),
+      state: 'read-required',
+      needsStatusRead: true,
+      reason: reason,
+    };
+  }
+  if (keyStatus.text.length > PROGRESS_BUDGET_CHARS) {
+    const reason = '关键小节超预算，未切割当前任务、下一步或待办';
+    return {
+      ...base,
+      text: readRequiredSection(folder, [...reasons, reason]),
+      state: 'read-required',
+      needsStatusRead: true,
+      reason: reason,
+    };
+  }
+
+  if (keyStatus.text.length < status.length) reasons.push('省略非关键STATUS小节');
+  const needsStatusRead = keyStatus.missing.length > 0;
+  const state: ProgressInjectionState = needsStatusRead ? 'read-required' : 'degraded';
+  if (COMPACT_RULES.length + keyStatus.text.length <= PROGRESS_BUDGET_CHARS) {
+    return {
+      ...base,
+      text: assembleSection(folder, COMPACT_RULES, keyStatus.text, '进度规则（内置精简版）', state, needsStatusRead, reasons),
+      state,
+      needsStatusRead,
+      reason: Array.from(new Set(reasons)).join('；'),
+    };
+  }
+  reasons.push('精简RULES与关键STATUS仍超预算，仅保留关键STATUS');
+  return {
+    ...base,
+    text: assembleSection(folder, '', keyStatus.text, '', state, needsStatusRead, reasons),
+    state,
+    needsStatusRead,
+    reason: Array.from(new Set(reasons)).join('；'),
+  };
+}
+
+/** 确保五文件存在，已有文件一律不覆盖。 */
 function ensureProgressFolder(projectDir: string): EnsureResult {
   if (!projectDir || !projectDir.trim()) {
     throw new Error('项目目录为空，无法创建「项目进度」文件夹');
@@ -195,7 +370,6 @@ function ensureProgressFolder(projectDir: string): EnsureResult {
   const folder = path.join(projectDir, PROGRESS_FOLDER_NAME);
   const createdFiles: string[] = [];
   let created = false;
-
   if (!fs.existsSync(folder)) {
     fs.mkdirSync(folder, { recursive: true });
     created = true;
@@ -208,67 +382,74 @@ function ensureProgressFolder(projectDir: string): EnsureResult {
     { name: 'DECISIONS.md', content: DECISIONS_TEMPLATE },
     { name: 'LOG.md', content: LOG_TEMPLATE },
   ];
-  for (const f of files) {
-    const p = path.join(folder, f.name);
-    if (!fs.existsSync(p)) {
-      fs.writeFileSync(p, f.content, 'utf-8');
-      createdFiles.push(f.name);
+  for (const file of files) {
+    const filePath = path.join(folder, file.name);
+    if (!fs.existsSync(filePath)) {
+      fs.writeFileSync(filePath, file.content, 'utf-8');
+      createdFiles.push(file.name);
       created = true;
     }
   }
-
   return { folder, created, createdFiles };
 }
 
-/** 读文件用于注入：去 BOM、去首尾空白、超长截断；失败返回空串 */
-function readCapped(filePath: string): string {
-  try {
-    if (!fs.existsSync(filePath)) return '';
-    let text = fs.readFileSync(filePath, 'utf-8');
-    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-    text = text.trim();
-    if (text.length > MAX_INJECT_CHARS) {
-      text = text.slice(0, MAX_INJECT_CHARS) + NL + '…（已截断：该文件超过 ' + MAX_INJECT_CHARS + ' 字符，请在收尾时精简）';
-    }
-    return text;
-  } catch (_) {
-    return '';
-  }
-}
-
-/**
- * 生成注入系统提示词的「## 项目进度」章节（RULES.md + STATUS.md）。
- * 仅当 项目进度/STATUS.md 存在时生效，否则返回空串（不影响未使用本功能的项目）。
- */
+/** 文件系统包装：只记录注入元数据，不记录项目正文。 */
 function buildProgressSection(projectDir: string | null | undefined): string {
   if (!projectDir || !String(projectDir).trim()) return '';
   const folder = path.join(String(projectDir), PROGRESS_FOLDER_NAME);
   const statusPath = path.join(folder, 'STATUS.md');
   if (!fs.existsSync(statusPath)) return '';
-  const rules = readCapped(path.join(folder, 'RULES.md'));
-  const status = readCapped(statusPath);
-  const parts: string[] = [
-    '---',
-    '## 项目进度（自动注入，开工无需再读这些文件）',
-    '',
-    '进度文件夹：' + folder,
-    '',
-  ];
-  if (rules) parts.push('### 进度规则（来自 RULES.md）', '', rules, '');
-  parts.push('### 当前状态（来自 STATUS.md）', '', status || '（STATUS.md 为空）', '');
-  return parts.join(NL);
+  let rules = '';
+  let status = '';
+  try { rules = fs.readFileSync(path.join(folder, 'RULES.md'), 'utf-8'); } catch (_) { /* 降级处理 */ }
+  try { status = fs.readFileSync(statusPath, 'utf-8'); } catch (_) { /* 降级处理 */ }
+  const rendered = renderProgressSection({ folder, rules, status });
+  console.log('[Cuckoo Progress] 注入状态=' + rendered.state +
+    '｜RULES字符=' + rendered.rulesChars +
+    '｜STATUS字符=' + rendered.statusChars +
+    '｜STATUS行=' + rendered.statusLines +
+    '｜补读STATUS=' + (rendered.needsStatusRead ? '是' : '否') +
+    (rendered.reason ? '｜原因=' + rendered.reason : ''));
+  return rendered.text;
 }
 
-/** 生成自动开新对话后追加到系统提示词末尾的指令 */
-function buildProgressInstruction(projectDir: string): string {
+function normalizeProgressArchiveStatus(value: unknown): ProgressArchiveStatus {
+  return value === 'archived' ? 'archived' : 'stale';
+}
+
+/** 生成自动新对话的接续指令；旧调用与非法状态均按 stale 处理。 */
+function buildProgressInstruction(
+  projectDir: string,
+  archiveStatus: ProgressArchiveStatus = 'stale',
+): string {
   const folder = path.join(projectDir, PROGRESS_FOLDER_NAME);
-  return '【自动开启的新对话】上一对话因上下文过长已结束，进度已归档到「项目进度」文件夹：' + folder + '。' +
-    '进度规则和当前状态已在系统提示词的「## 项目进度」章节中，不要再读 RULES.md / STATUS.md。' +
-    '请直接从「下一步」继续干活，不要停下来等我确认；已完成的不重做、不复查，「已挂起」的不碰。' +
-    '若用户在当前对话发布了新任务，以新任务为最高优先级。' +
-    // [定制-flash] 无待办出口：否则空项目场景下「继续干活」会驱动 AI 自己找活
-    '若「当前任务」和「待办」都为空，说明当前无待办：直接告诉用户并等待指令，不要自己找活干。';
+  const status = normalizeProgressArchiveStatus(archiveStatus);
+  const archiveText = status === 'archived'
+    ? '【自动开启的新对话】本次进度已归档到「项目进度」文件夹：' + folder + '。'
+    : '【自动开启的新对话】本次归档超时或未确认完成，可能使用上次进度。项目进度文件夹：' + folder +
+      '。先核对已注入 STATUS 的更新时间和内容，不得宣称本次归档成功。';
+  const integrityText = status === 'archived'
+    ? '若结束标记为 complete 或 degraded 且补读STATUS=否，不要重读 RULES.md / STATUS.md。'
+    : '只在结束标记缺失、标记要求补读或关键字段缺失时，只补读一次 STATUS；目标或决策的特定信息仍缺失时再定位读取，不通读文件或目录。';
+  return archiveText +
+    integrityText +
+    '请直接从唯一当前任务的具体“下一步”继续，不等待用户确认；已完成项不重做、不复查，阻塞 / 挂起事项不主动恢复。' +
+    '默认不执行 git 检查；仅下一步依赖工作区或记录冲突时做最小相关检查。' +
+    '若当前任务和待办都为空：GOAL 已定稿、验收非空全勾且用户确认时，停止并给出交付摘要；GOAL 未定稿时说明缺少的目标或验收信息，不得误报完成或自行找活。' +
+    '若用户在当前对话发布了新任务，先登记新任务并保留被中断任务的进展和下一步。';
 }
 
-export { ensureProgressFolder, buildProgressInstruction, buildProgressSection };
-export type { EnsureResult };
+export {
+  ensureProgressFolder,
+  renderProgressSection,
+  buildProgressInstruction,
+  buildProgressSection,
+  normalizeProgressArchiveStatus,
+};
+export type {
+  EnsureResult,
+  ProgressArchiveStatus,
+  ProgressInjectionState,
+  ProgressSectionInput,
+  ProgressSectionResult,
+};

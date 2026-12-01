@@ -96,3 +96,16 @@ test('_pickRecentPairedIds leafId 不存在时用最大 message_id', () => {
   const picked = compaction._pickRecentPairedIds(linearMsgs(), 999, 1);
   assert.ok(picked.includes(4), '回退到最大 id 作为叶子');
 });
+
+test('有项目进度时的压缩交接不固定执行 git 或文件抽查，且明确低消耗补读', () => {
+  const text = compaction._CONTEXT_HANDOFF_INSTRUCTION;
+  assert.ok(text.includes('结束标记'));
+  assert.ok(text.includes('补读STATUS=否'));
+  assert.ok(text.includes('不要重读 RULES.md / STATUS.md'));
+  assert.ok(text.includes('不要通读 GOAL.md / LOG.md / DECISIONS.md'));
+  assert.ok(text.includes('最小定位读取或检查'));
+  assert.ok(text.includes('不要逐条复查'));
+  for (const forbidden of ['git status --short', 'git diff --stat', '抽查 1~2 个相关文件']) {
+    assert.ok(!text.includes(forbidden), forbidden);
+  }
+});

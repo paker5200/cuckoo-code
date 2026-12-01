@@ -2216,6 +2216,7 @@ body {
   .ck-radio-item input[type="radio"] { cursor: pointer; flex-shrink: 0; accent-color: var(--ck-primary); }
   .ck-radio-item:hover { color: var(--ck-text); }
   .ck-auto-body { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ck-text-2); }
+  .ck-auto-desc { font-size: 12px; line-height: 1.6; color: var(--ck-text-3); }
   .ck-auto-body input[type="number"] {
     width: 56px; background: var(--ck-surface); border: 1px solid transparent;
     border-radius: 7px; padding: 5px 8px; color: var(--ck-text); font-size: 12.5px;
@@ -119559,6 +119560,11 @@ body {
           (0, import_react21.createElement)("span", null, "\u8D85\u8FC7"),
           (0, import_react21.createElement)("input", { type: "number", min: 1, value: auto.threshold, onChange: (e2) => setAuto({ ...auto, threshold: parseFloat(e2.target.value) }) }),
           (0, import_react21.createElement)("span", null, "\u4E07 tokens \u65F6\u89E6\u53D1")
+        ),
+        (0, import_react21.createElement)(
+          "div",
+          { className: "ck-auto-desc" },
+          (0, import_react21.createElement)("span", null, "\u81EA\u52A8\u5F00\u542F\u65B0\u5BF9\u8BDD\u4F1A\u5148\u66F4\u65B0\u9879\u76EE\u8FDB\u5EA6\u518D\u81EA\u52A8\u63A5\u7EED\uFF1B\u5F52\u6863\u5F02\u5E38\u65F6\u4F1A\u660E\u786E\u63D0\u793A\u53EF\u80FD\u4F7F\u7528\u4E0A\u6B21\u8FDB\u5EA6\uFF0C\u4E0D\u4F1A\u8BEF\u62A5\u6210\u529F\u3002")
         ),
         (0, import_react21.createElement)(
           "button",

@@ -29,15 +29,16 @@ const SUMMARY_INSTRUCTION =
   '已完成的结论和未完成的事项，用中文，一次性输出全部内容，' +
   '直接输出摘要，不要输出其他解释。';
 
-// 压缩交接提示（2026-10-01）：压缩后新会话只有摘要上下文，AI 会盲目信任它。
-//   要求 AI 主动读文件补全项目/任务上下文，避免基于残缺摘要行动。用户诉求。
+// 压缩交接提示：有项目进度时信任完整注入并检查结束标记；
+// 无项目进度时才按原摘要流程补项目上下文，不做固定 git 或文件抽查。
 const CONTEXT_HANDOFF_INSTRUCTION =
   '【上下文交接提示】你当前看到的对话是上一轮会话经压缩后的摘要，**并非完整上下文**——' +
   '摘要可能丢失细节、假设、未落盘的决策。**不要盲目相信你当前的上下文。**\n\n' +
-  '请立即主动补全上下文：\n' +
-  '1. 若系统提示词中有「## 项目进度」：以其中「当前状态」为准，只用 git status --short / git diff --stat 并抽查 1~2 个相关文件补全，不要通读项目；否则读取项目文档/代码，了解项目现状与进行中的任务（如 spec、README、任务清单、最近改动的文件）；\n' +
-  '2. 只核实与下一步直接相关的关键结论（已完成的工作不要逐条复查）；\n' +
-  '3. 明确当前任务进度与下一步。\n\n' +
+  '请按以下规则完成交接：\n' +
+  '1. 若系统提示词中有「## 项目进度」：先核对末尾的项目进度结束标记；状态为 complete 或 degraded 且“补读STATUS=否”时，直接执行唯一当前任务的具体“下一步”，不要重读 RULES.md / STATUS.md，也不要通读 GOAL.md / LOG.md / DECISIONS.md；\n' +
+  '2. 仅当结束标记缺失、标记要求补读、关键字段缺失、下一步依赖工作区状态或记录与实际现象冲突时，做一次与下一步直接相关的最小定位读取或检查；\n' +
+  '3. 已记录完成的事项不要逐条复查、重跑测试或重新执行；阻塞 / 挂起事项不主动恢复；\n' +
+  '4. 若无项目进度章节，则按原压缩摘要补全项目文档和任务上下文。\n\n' +
   '补全后，最后单独输出一句：**上下文交接已完成**。';
 
 const COMPACT_URL_FLAG = 'cuckoo-compact';
@@ -545,3 +546,4 @@ async function checkPendingSwitch(): Promise<boolean> {
 export { runCompaction, checkPendingCompact, checkPendingInit, prepareSwitchShare, checkPendingSwitch };
 // 纯函数导出（测试用）
 export { pickRecentPairedIds as _pickRecentPairedIds };
+export { CONTEXT_HANDOFF_INSTRUCTION as _CONTEXT_HANDOFF_INSTRUCTION };

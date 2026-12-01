@@ -7,7 +7,11 @@ import { createRequire } from 'node:module';
 import * as windowState from '../window.js';
 import { getProviderByUrl, getProvider } from '../../providers/registry.js';
 import { initProject } from '../../session/project-context.js';
-import { ensureProgressFolder, buildProgressInstruction } from '../../session/project-progress.js';
+import {
+  ensureProgressFolder,
+  buildProgressInstruction,
+  normalizeProgressArchiveStatus,
+} from '../../session/project-progress.js';
 
 const require = createRequire(import.meta.url);
 const { ipcMain, dialog, app } = require('electron');
@@ -258,9 +262,12 @@ function registerSessionIpc(): void {
   // 用「项目进度」开新对话：确保进度文件夹 → 开新对话 → 初始化项目 → 自动发送"读进度"指令
   // 与 new-conversation-for-project 的区别：不做压缩，靠项目进度文件夹承接上下文；
   // 初始化时 isCompaction=true（末尾追加"请继续你之前的工作"），并追加读进度指令。
-  ipcMain.handle('new-conversation-with-progress', async (event: any, { projectDir }: any) => {
+  ipcMain.handle('new-conversation-with-progress', async (event: any, payload: any) => {
     const ctx = windowState.getContextByWebContents(event.sender);
     if (!ctx || !ctx.view || ctx.view.webContents.isDestroyed()) return { success: false, error: 'no-view' };
+    // 向后兼容旧 projectDir 字符串；旧调用和非法状态一律按 stale，避免伪报归档成功。
+    const projectDir = typeof payload === 'string' ? payload : payload && payload.projectDir;
+    const archiveStatus = normalizeProgressArchiveStatus(payload && typeof payload === 'object' ? payload.archiveStatus : undefined);
     if (!projectDir || !String(projectDir).trim()) return { success: false, error: '项目目录为空' };
 
     // 1) 确保「项目进度」文件夹及文件存在（已存在的不覆盖）
@@ -279,8 +286,8 @@ function registerSessionIpc(): void {
     if (!homeUrl) return { success: false, error: '当前平台无首页地址' };
 
     const wc = ctx.view.webContents;
-    const progressInstruction = buildProgressInstruction(projectDir);
-    console.log('[Cuckoo Code] 用项目进度开新对话 → ' + projectDir);
+    const progressInstruction = buildProgressInstruction(projectDir, archiveStatus);
+    console.log('[Cuckoo Code] 用项目进度开新对话 → ' + projectDir + '｜归档状态=' + archiveStatus);
 
     // 页面加载完成后再初始化（等输入框就绪）
     const onLoad = () => {
@@ -310,6 +317,7 @@ function registerSessionIpc(): void {
       folder: progressInfo.folder,
       created: progressInfo.created,
       createdFiles: progressInfo.createdFiles,
+      archiveStatus,
     };
   });
 
@@ -348,14 +356,13 @@ function registerSessionIpc(): void {
         '【续接说明】上一会话因上下文耗尽中断。中断前最后一个工具调用的执行结果如下，' +
         '请据此继续工作（不要重复执行同一工具；如需更多上下文，请用工具读取项目文件）：\n\n' + pendingText;
     }
-    // [定制-flash] 上下文耗尽续接时补读「项目进度」：新会话上下文是空的，
-    // 必须先按 AI_CONTEXT.md 的指示读交接笔记 + GOAL/TODO，才能"接着干"而不是"重来"。
+    // [定制-flash] 上下文耗尽续接保留必要的 v4 进度接续；完整性由结束标记判断。
     try {
       const progressFolder = projectDir ? path.join(String(projectDir), '项目进度') : '';
       if (projectDir && progressFolder && fs.existsSync(path.join(progressFolder, 'STATUS.md'))) {
         extraPrompt += '\n\n【进度上下文】本任务已有「项目进度」文件夹：' + progressFolder + '\n' +
-          '进度规则和当前状态已在系统提示词的「## 项目进度」章节中，不要再读 RULES.md / STATUS.md，直接从「下一步」继续工作。' +
-          '已完成项不要重做，「已挂起」的任务不要主动碰。';
+          '结束标记为 complete 或 degraded 且补读STATUS=否时，不要重读 RULES.md / STATUS.md，直接从唯一当前任务的下一步继续。' +
+          '若结束标记缺失、要求补读或关键字段缺失，只补读一次 STATUS；已完成项不要重做，阻塞 / 挂起任务不要主动恢复。';
         console.log('[Cuckoo Code] 续接提示词已追加「项目进度」上下文: ' + progressFolder);
       }
     } catch (err: any) {

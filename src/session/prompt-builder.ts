@@ -16,7 +16,7 @@ import { getPluginScanRoots } from '../plugins/roots.js';
 import type { PluginScanRoots } from '../plugins/roots.js';
 // DSH 插件注册的提示词段（C4）
 import { getPromptSections as getDshPromptSections } from '../plugins/dsh-compat/prompt-sections.js';
-// [定制-flash] 项目进度 v2：自动注入 RULES.md + STATUS.md
+// [定制-flash] 项目进度 v4：在初始化、新对话或显式重建时注入 RULES.md + STATUS.md
 import { buildProgressSection } from './project-progress.js';
 
 // 提示词模板目录（D20：锚定应用根，与 dist 结构解耦）
@@ -171,11 +171,16 @@ function readProjectIntro(selectedDir: string): string {
 
 /**
  * 组装完整的系统提示词。
- * @param opts { providerId, selectedDir, isCompaction }
+ * @param opts { providerId, selectedDir, isCompaction, extraPrompt }
  * @returns { prompt, error? }，error 存在时 prompt 为空
  */
-function buildPrompt(opts: { providerId: string; selectedDir: string; isCompaction?: boolean }): { prompt: string; error?: string } {
-  const { providerId, selectedDir, isCompaction } = opts;
+function buildPrompt(opts: {
+  providerId: string;
+  selectedDir: string;
+  isCompaction?: boolean;
+  extraPrompt?: string;
+}): { prompt: string; error?: string } {
+  const { providerId, selectedDir, isCompaction, extraPrompt = '' } = opts;
 
   const tpl = loadTemplate(providerId);
   if (tpl.error) return { prompt: '', error: tpl.error };
@@ -242,18 +247,27 @@ function buildPrompt(opts: { providerId: string; selectedDir: string; isCompacti
   for (const [key, value] of Object.entries(placeholders)) {
     combined = combined.split(key).join(value);
   }
-
-
-  // [定制-flash] 项目进度 v2：存在 项目进度/STATUS.md 时注入「进度规则 + 当前状态」，新对话开工无需读文件
-  try {
-    const progressSection = buildProgressSection(selectedDir);
-    if (progressSection) combined += String.fromCharCode(10).repeat(2) + progressSection;
-  } catch (_) { /* ignore */ }
-
-  // 压缩后初始化：末尾追加提示，让 AI 接着之前的工作继续
+  // 压缩接续与额外交接说明先于项目进度，确保完整性检查和结束标记位于全文最后。
   if (isCompaction) {
     combined += '\n\n---\n\n请继续你之前的工作';
   }
+  if (extraPrompt) {
+    combined += '\n\n---\n\n' + extraPrompt;
+  }
+
+  // [定制-flash] 项目进度 v4：完整性检查 → 正文 → 结构化结束标记。
+  try {
+    const progressSection = buildProgressSection(selectedDir);
+    if (progressSection) {
+      const progressGuard = [
+        '【项目进度完整性检查】',
+        '- 末尾无结束标记，或结束标记为“补读STATUS=是”：只读一次 STATUS；之后仅按需定位特定缺失信息，不整读目录。',
+        '- 结束标记为 complete 或 degraded 且“补读STATUS=否”：不得重读 RULES/STATUS。',
+        '- 已完成项不复查；默认不做 git 检查，只有下一步依赖工作区或记录冲突时才做最小相关检查。',
+      ].join('\n');
+      combined += '\n\n' + progressGuard + '\n\n' + progressSection;
+    }
+  } catch (_) { /* ignore */ }
 
   return { prompt: combined };
 }

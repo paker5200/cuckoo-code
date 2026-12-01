@@ -147,16 +147,13 @@ async function sendSystemPrompt(
   const tStart = Date.now();
   const stepLog = (msg: string) => logWithFile(providerId, '[Cuckoo Code][耗时] ' + msg + ' +' + (Date.now() - tStart) + 'ms');
 
-  const built = buildPrompt({ providerId, selectedDir, isCompaction });
+  const built = buildPrompt({ providerId, selectedDir, isCompaction, extraPrompt });
   if (built.error) {
     return { success: false, message: built.error };
   }
   stepLog('提示词组装完成');
 
-  let combined = built.prompt;
-  if (extraPrompt) {
-    combined += '\n\n---\n\n' + extraPrompt;
-  }
+  const combined = built.prompt;
   console.log('[Cuckoo Code] 准备发送初始提示（不含目录树），长度:', combined.length);
   
   if (view && view.webContents && !view.webContents.isDestroyed()) {

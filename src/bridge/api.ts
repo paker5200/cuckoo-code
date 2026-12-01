@@ -38,8 +38,9 @@ let electronAPI: any = {
   updateProjectDir: () => {
     return ipcRenderer.invoke('init-project', { skipPrompt: true });
   },
-  newConversationWithProgress: (projectDir: any) => {
-    return ipcRenderer.invoke('new-conversation-with-progress', { projectDir });
+  newConversationWithProgress: (projectDir: any, archiveStatus?: 'archived' | 'stale') => {
+    const normalizedStatus = archiveStatus === 'archived' ? 'archived' : 'stale';
+    return ipcRenderer.invoke('new-conversation-with-progress', { projectDir, archiveStatus: normalizedStatus });
   },
   ensureProgressFolder: (projectDir: any) => {
     return ipcRenderer.invoke('ensure-progress-folder', { projectDir });

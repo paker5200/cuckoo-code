@@ -10,12 +10,12 @@
 | 项 | 值 |
 |---|---|
 | 定制版名称 | Cuckoo Code Flash |
-| 基于上游版本 | 0.9.3（已合并） |
+| 基于上游版本 | 0.9.4（已合并） |
 | 起点锚点 tag | flash-v0.8.7（**永远不动**，记录最初从哪个上游版本分叉） |
-| 当前基线 tag | flash-v0.9.3（**每次合并上游后更新**，指向本次合并+修复完成的提交） |
+| 当前基线 tag | flash-v0.9.3（最近已打基线；v0.9.4 本次按要求不打 tag） |
 | 定制开发分支 | flash-dev |
 | 上游仓库 | https://github.com/wangyongpeng90/cuckoo-code |
-| 上游最新版本 | 0.9.3（已合并，含 React 19 / Electron 45 大升级） |
+| 上游最新版本 | 0.9.4（已合并；上游提交 a1e562b4f3713977c10cb76e6e06b8b87dfb9f72） |
 | 本 fork 仓库 | https://github.com/paker5200/cuckoo-code |
 | 定制目的 | ①新增"自动开启新对话"上下文策略 ②改名为独立应用，与原版并存 ③（已移除）ChatGPT「持续工作」机制 |
 
@@ -37,56 +37,44 @@
 
 #### 行为 A：保存策略为"自动开启新对话"时（立即发生）
 
-1. **立即检查/创建** 项目目录下的「项目进度」文件夹（缺文件则按模板补齐，已存在不覆盖）
+1. **立即检查/创建** 项目目录下的「项目进度」文件夹（缺文件则按 v4 模板补齐，已存在不覆盖）
 2. **弹窗告知**文件夹路径和创建结果
 3. 此时**不向对话发任何消息**（因为用户往往还没发布任务）
 
 #### 行为 B：用户发布任务后（AI 完成一轮回复时）
 
-4. 系统**注入一次**引导消息，让 AI：读 AI_CONTEXT.md → 把总目标写进 GOAL.md → 之后每完成一项更新 PROGRESS.md / TODO.md
-5. 引导**每个项目目录只注入一次**：用 localStorage 的 cuckoo-progress-guided-dirs 记录已引导目录。
-   改阈值保存（如 20万→30万）不会重复注入（否则会重复打扰 AI）。换新项目目录才会重新引导。
-6. 引导措辞带容错：明确要求"GOAL.md 记最开始那个完整目标，不要用后续零散选择覆盖；方案选择进 DECISIONS.md"
-
-> 为什么分两步：保存设置时用户还没提任务，立即发"请写 GOAL.md"AI 会无内容可写。
-> 故等用户真正发布任务（AI 完成一轮回复）后再引导，GOAL.md 才有意义。
+4. 系统**注入一次** v4 引导消息：从最早的用户明确任务形成 GOAL 草案/定稿和 STATUS 目标锚点，维护唯一当前任务、具体下一步、有序待办、阻塞 / 挂起及当前里程碑完成短摘要。
+5. 引导**每个项目目录只注入一次**：用 localStorage 的 cuckoo-progress-guided-dirs 记录已引导目录；投递失败恢复 pending 标志，成功后才标记 guided。
+6. 已注入 RULES 时不得重读；只有确实未注入且引导消息不足以判断规则时才允许本次读取一次。没有明确任务时不写目标、不自行找活。
 
 #### 行为 C：token 超阈值时
 
-7. **先发指令让 AI 把当前进度落盘**到「项目进度」文件（GOAL/PROGRESS/TODO/DECISIONS），等 AI 写完
-   （等待"任务空闲"= 工具循环结束；超时 3 分钟则照常开新对话，不把用户卡死）
-8. 检查/创建 项目目录下的「项目进度」文件夹（缺文件则按模板补齐，已存在不覆盖）
-9. 提示"项目位置已有：项目进度 文件夹"
-10. 开新对话
-11. 自动初始化项目，系统提示词末尾追加：先读 AI_CONTEXT.md，再依次读 GOAL.md（总目标）、PROGRESS.md（已完成）、TODO.md（待办）；读完判断总目标完成多少、是否已全部完成；未完成则直接继续干活，全部完成则停下明确告知
+7. **先归档再切换**：发送 v4 归档指令，首轮即超阈值也会补 GOAL/锚点；STATUS 常态 ≤70 行、≤1800 字符，RULES+STATUS ≤4800 字符。
+8. 归档发送前订阅 task idle，`afterSent` 同步记录 `taskIdleSeq` 并启动 300000ms 计时；只接受其后更大的 idle 序号。观察到新 idle 才传 `archived`，超时/异常传 `stale`。
+9. 最多 5 次投递、间隔 10 秒；全部失败仍中止，不导航，并恢复本次清除的 pending guide。归档期间不并发首次引导，也不重复触发压缩/新对话。
+10. 归档结束后检查/创建五文件并开新对话；`archived` 明确“本次进度已归档”，`stale` 明确“可能使用上次进度”，不伪报成功。
+11. 自动初始化项目时，`extraPrompt` 交给 `buildPrompt()` 统一组装；最后依次是完整性检查、项目进度正文、结构化结束标记，不再由 `sendSystemPrompt()` 末尾重复拼接。
 
-> 第 7 步是本定制新增（对齐"自动压缩"先发摘要指令的做法）：确保新对话读到的进度文件是最新的，
-> 而不是靠 AI 平时自觉维护。超时兜底：即使更新失败/超时，也照常开新对话。
+#### 记忆优化：新对话“信任完整注入、从断点继续”
 
-#### 记忆优化：新对话"只读关键、信任记录、从中断处继续"
+- RULES+STATUS 只在初始化、新对话或显式提示词重建时读取注入，不新增每轮缓存或提醒。
+- STATUS 常态 ≤1800 字符且 ≤70 行，RULES+STATUS ≤4800；6000 仅是原始单文件异常防御阈值，不再头部截断冒充完整。
+- 注入状态为 `complete | degraded | read-required`；关键小节完整保留，无法保留时只要求补读一次 STATUS。
+- 完整或无需补读的 degraded 注入不重读 RULES/STATUS，不通读 GOAL/LOG/DECISIONS；已完成项不复查、不重跑。
+- 默认不做 git 检查；仅结束标记缺失、关键字段缺失、下一步依赖工作区或记录冲突时做最小定位读取/检查。
 
-为让新对话快速接续（而非从头把已完成项全部重新核对），AI_CONTEXT.md 模板与开新对话指令均强调：
-- **先读 \`交接笔记/\` 里最新一份**（含上次到哪、下一步做什么）
-- 只扫 GOAL.md 整体进度 + TODO.md 待办，**不重新验证已打勾的完成项**
-- **信任记录**，直接做 TODO 第一项，不重跑已完成测试/重查已改好的文件
-- 依据：新对话目标是"接着干"，不是"复盘重来"。
-
-「项目进度」文件夹结构：
+「项目进度」v4 五文件结构：
     项目进度/
-    ├── AI_CONTEXT.md   入口指令
-    ├── GOAL.md         任务总目标（原始需求/交付物/验收标准/整体进度）
-    ├── PROGRESS.md     已完成（打勾+日期）
-    ├── TODO.md         待办
-    ├── DECISIONS.md    决策记录
-    └── 交接笔记/       每次对话结束的交接笔记
+    ├── RULES.md      精简接续规则
+    ├── STATUS.md     目标锚点、里程碑、当前任务、下一步、待办、阻塞 / 挂起
+    ├── GOAL.md       原始完整目标 / 交付物 / 验收标准 / 边界
+    ├── DECISIONS.md  重要决策（有取舍才追加）
+    └── LOG.md        工作流水（只追加，按需定位）
 
 补充说明：
-- GOAL.md 用于解决"多次开新对话后，AI 忘了最初任务是什么"的问题，
-  让 AI 每次都能先搞清楚总目标，并据此判断任务是否全部完成。
-- 触发后的行为是"自动继续干活"，不等待用户确认；
-  只有判定"全部完成"时才停下告知用户。
-- 为让 GOAL.md 从一开始就有内容（而非等 token 超阈值才空着），
-  保存 new-chat 后、用户发布任务时会引导 AI 立即开始维护进度文件（见行为 B）。
+- 不自动覆盖、迁移或删除用户已有进度文件及旧资料。
+- `src/overlay/progress-handoff.ts` 提供首次引导/归档纯文案和可测试的 post-send idle 等待器。
+- 不恢复自动唤醒、每轮持续工作提醒或强制 AI 不许停止的机制。
 
 ### 功能 2：改名 Cuckoo Code Flash（与原版并存）
 
@@ -111,9 +99,9 @@
 > - `test/overlay/auto-wake-reminder.test.js`（整文件删除）
 >
 > **保留的**（与 ChatGPT 无关，属于项目进度体系）：
-> - 项目进度 v2（`project-progress.ts`、`buildProgressSection` 注入 RULES.md + STATUS.md）
+> - 项目进度 v4（`project-progress.ts`、`buildProgressSection` 有界注入 RULES.md + STATUS.md）
 > - 进度引导投递失败的修复（`setPendingProgressGuide` 恢复标志，见下）
-> - `flushProgressThenNewChat` 的 `joinFsPath` 与 v2 消息体
+> - `flushProgressThenNewChat` 的预订阅 idle 等待器、归档状态透传与 v4 消息体
 > - 自动开启新对话（token 阈值触发）
 >
 > ⚠️ **以后若要重做，别抄 `flash-v0.8.22` 那版**（它是失败品）。真正的教训是：
@@ -131,21 +119,26 @@
 
 ### 🟢 新增文件（上游不会有，永不冲突，合并时保留即可）
 
-- **src/session/project-progress.ts**（项目进度 v2）
-  新增模块。负责创建「项目进度」文件夹 + 模板（RULES.md / GOAL.md / STATUS.md / LOG.md / DECISIONS.md）。
-  导出三个函数：
-  - `ensureProgressFolder(dir)`：建文件夹与模板（已存在不覆盖）
-  - `buildProgressSection(dir)`：**每次请求**注入「## 项目进度」章节（规则 + 当前状态），新对话开工不用读文件
-  - `buildProgressInstruction(dir)`：「用项目进度开新对话」时的一次性开场指令
-  约定：GOAL.md 记**最开始那个完整目标**（不被后续零散选择覆盖）；STATUS.md 整份覆盖式更新；LOG.md 只写不读。
+- **src/session/project-progress.ts**（项目进度 v4）
+  新增模块。负责创建「项目进度」五文件、预算控制、结构化降级与接续指令。
+  - `ensureProgressFolder(dir)`：只补缺失文件，已有文件不覆盖
+  - `renderProgressSection(input)`：纯函数，按关键 Markdown 小节完整保留状态，输出 `complete/degraded/read-required` 和结束标记
+  - `buildProgressSection(dir)`：文件系统包装，只记录状态、长度、行数和原因，不记录正文
+  - `buildProgressInstruction(dir, archiveStatus='stale')`：区分“本次进度已归档”和“可能使用上次进度”
+  - `normalizeProgressArchiveStatus(value)`：旧值和非法值统一为 `stale`
+  约定：STATUS 常态 ≤1800 字符且 ≤70 行，RULES+STATUS ≤4800；关键状态不可被头部截断。
+- **src/session/prompt-builder.ts / src/session/project-context.ts**
+  - `buildPrompt` 接收可选 `extraPrompt`，最后组装完整性检查、进度正文和结束标记
+  - `sendSystemPrompt` 签名不变，但不再重复拼接 `extraPrompt`；普通用户轮次不新增提示词重建
+- **src/overlay/progress-handoff.ts**
+  - 提取 v4 首次引导、归档文案和 `joinFsPath`
+  - `createPostSendIdleWaiter` 在发送前订阅，`markSent(sentSeq)` 后仅接受更大的 idle 序号，支持超时与取消清理
 - **src/app/ipc/session.ts**
   - 顶部新增 import：ensureProgressFolder, buildProgressInstruction from '../../session/project-progress.js'
   - 新增 IPC handler：'new-conversation-with-progress'（token 超阈值时用）
   - 新增 IPC handler：'ensure-progress-folder'（保存 new-chat 时仅建文件夹，不导航）
-  - **v0.8.22 起新增**：`context-exhausted-continue` handler 里，组装完 `extraPrompt` 之后追加
-    「【进度上下文】…先读 AI_CONTEXT.md / 交接笔记 / GOAL.md / TODO.md」一段
-    （仅当 `项目进度` 文件夹存在时追加）。这是 ChatGPT 上真正换会话的路径，
-    **不追加这段，新会话必然失忆**（ChatGPT 无 token，走不到阈值触发的 new-chat）。
+  - `new-conversation-with-progress` 兼容旧 projectDir 字符串和新 `{ projectDir, archiveStatus }` 对象；非法/缺失状态默认 `stale`
+  - `context-exhausted-continue` 保留 v4 进度接续和结束标记检查，统一“阻塞 / 挂起”，不恢复旧文件结构
   - 定制点：新增的两个 handler 块 + context-exhausted-continue 里的进度上下文段
 
 - **src/bridge/api.ts**
@@ -161,30 +154,20 @@
   - autoCompactEnabled(bool) → contextMode('off'|'compact'|'new-chat')
   - 新增 readContextMode()（含旧配置迁移）
   - loadAutoCompactConfig / saveAutoCompactConfig 改为读写 mode
-  - checkAutoCompact() 按 mode 分支：compact 走原 runCompaction，new-chat 走 triggerNewChatWithProgress
-  - 新增 triggerNewChatWithProgress()（token 超阈值时开新对话）
+  - checkAutoCompact() 按 mode 分支：compact 走原 runCompaction，new-chat 走 flushProgressThenNewChat
+  - triggerNewChatWithProgress(archiveStatus='stale') 透传归档状态，Toast 区分正常归档和旧进度降级
   - getAutoCompactConfig / applyAutoCompactConfig 返回/接收 mode（兼容旧 enabled 字段）
   - applyAutoCompactConfig 改为 async：保存 new-chat 时调 ensureProgressFolder 建文件夹，
     并 setPendingProgressGuide() 记下"待注入引导"
-  - 新增 PENDING_PROGRESS_KEY / read/set/clearPendingProgressGuide（localStorage 标志）
-  - 新增 GUIDED_DIRS_KEY / hasGuidedDir / markGuidedDir（记录已引导过的项目目录，同目录只引导一次）
-  - 新增 maybeInjectProgressGuide()：在 onTaskIdle（AI 完成一轮回复）时注入一次进度维护引导，
-    注入后 markGuidedDir() 标记该目录；applyAutoCompactConfig 里对已引导目录跳过重复设置
-  - 新增 taskIdleWaiters / waitForNextTaskIdle() / resolveTaskIdleWaiters()（等待下一次任务空闲）
-  - 新增 flushProgressThenNewChat()：token 超阈值开新对话前，先发指令让 AI 落盘进度，
-    等 AI 写完（任务空闲）再开；超时 3 分钟则照常开新对话
-  - checkAutoCompact() 的 new-chat 分支改调 flushProgressThenNewChat()
-  - startTokenCounter() 的 onTaskIdle 回调改为先 resolveTaskIdleWaiters()，
-    再 maybeInjectProgressGuide()，最后 checkAutoCompact()
+  - PENDING_PROGRESS_KEY / GUIDED_DIRS_KEY 保持原有一次引导语义；失败恢复 pending，成功才标记 guided
+  - onTaskIdle 入口先递增并分发 taskIdleSeq；autoCompactTriggering 期间不注入引导、不二次触发
+  - flushProgressThenNewChat() 使用 progress-handoff 的 v4 文案和预订阅等待器；
+    正常新 idle 传 archived，超时/异常传 stale，5 次投递失败中止并恢复 pending
   - 定制点：所有含 contextMode / new-chat / 项目进度 / progress-guide / taskIdle 的逻辑
-  - **v0.8.22 修复的两个既有缺陷**
-    - `maybeInjectProgressGuide()`：改为 `const ok = await sendToChat(...)`，失败时恢复 `setPendingProgressGuide`，
-      `markGuidedDir` 只在成功分支（原实现先清 pending，发送失败后**该目录永久不再引导**）
-    - `flushProgressThenNewChat()`：删掉虚假的「系统会校验文件时间戳」文案；
-      路径拼接改用本地 `joinFsPath()`（渲染进程不能 import `node:path`）
-    - **v0.9.3 合并时补充**：`flushProgressThenNewChat()` 的**整段消息体**已改成 v2 版
-      （STATUS.md 整份覆盖 / 不再写「交接笔记/」/ 规则指向 RULES.md）。
-      如果只改路径而不改正文，AI 会去更新 v2 里根本不存在的 TODO.md、PROGRESS.md、交接笔记。
+  - **历史修复仍需保留**
+    - `maybeInjectProgressGuide()` 投递失败恢复 `setPendingProgressGuide`，`markGuidedDir` 只在成功分支
+    - 渲染进程路径拼接使用 `joinFsPath()`，不能 import `node:path`
+    - v0.9.4 起归档消息包含 GOAL/锚点补全，首次引导与归档互斥，markGuidedDir 只在确认归档后执行
 
 - **src/overlay/panels/settings.ts**（修复上游遗留 bug）
   - applySettingsData()：goalMaxIterations 缺失时不再报错拦截，改为沿用当前存储值（默认 50）。
@@ -250,8 +233,8 @@
 
 - **src/overlay/events.ts**（v0.8.18 补充）
   - 上游 v0.8.18 已把 onTaskIdle 简化为 `hooks.onTaskIdle?.(() => checkAutoCompact())`。
-  - 合并后必须把定制逻辑补回：`resolveTaskIdleWaiters()` → willNewChat 分支判断 →
-    `maybeInjectProgressGuide()` / `checkAutoCompact()`。
+  - 合并后必须把定制逻辑补回：先 `dispatchTaskIdle()`，触发期间直接返回，再按 willNewChat 分支执行
+    `checkAutoCompact()` 或 `maybeInjectProgressGuide().finally(checkAutoCompact)`。
   - 这一段 git 不会报冲突（上游删改后自动合并），必须人工核查。
 
 ### ⚫ 生成物（不要手动合并！）
@@ -347,7 +330,7 @@
 3. **session.ts 是二进制冲突**：git 无法自动合并（报 "Cannot merge binary files"）。
    必须 `git checkout master -- src/app/ipc/session.ts` 取上游版，再手工加 3 个 handler。
 4. **events.ts 的 onTaskIdle 会被静默覆盖**：上游删成一行 `hooks.onTaskIdle?.(() => checkAutoCompact())`，
-   git 不报冲突，必须人工核对并补回 resolveTaskIdleWaiters / willNewChat 分支 / maybeInjectProgressGuide。
+   git 不报冲突，必须人工核对并补回 dispatchTaskIdle / autoCompactTriggering 互斥 / willNewChat 分支 / maybeInjectProgressGuide。
 5. **新增依赖**：react / react-dom / @types/react / @types/react-dom，合并后先 `npm install`。
 
 ### ⚠️ v0.9.3 合并特别提醒（本次踩到的坑）
@@ -366,6 +349,14 @@
 7. **`framework-driving.ts` 与自动唤醒相关代码已于 v0.9.3 全部移除**。
    若在旧分支看到它们，不要去"恢复"，见第二节功能 3 的移除说明。
 
+### ⚠️ v0.9.4 合并特别提醒
+
+1. 上游合并点为 `a1e562b4f3713977c10cb76e6e06b8b87dfb9f72`，flash-dev 合并提交为 `603064f`；不要推到 master。
+2. 上游 23 个文件主要集中在 Cuko 队列、默认工作区、启动/聚焦行为；保留这些新逻辑，同时保住 Flash 身份字段和独立 SESSION_DIR。
+3. 本次 package.json / package-lock 冲突只取 `version=0.9.4`，保留 Flash name/appId/productName/artifactName/publish.owner/releaseType。
+4. 项目进度升级为 v4；不恢复旧文件结构、固定 git 抽查、自动唤醒或每轮提醒。验证结果只在实际执行后记录。
+5. 本次实跑结果：五步编译链通过；`npm run typecheck` 通过；项目进度专项 4 文件 38 用例通过；关键 Cuko 11 文件 174 用例通过。全量 Vitest、打包和发布留给后续 QA/交付，未打 tag、未 push。
+
 ---
 
 
@@ -376,7 +367,7 @@
 1. **功能保留**：你的"自动开启新对话"和"项目进度"相关改动（events.ts、project-progress.ts、session.ts 的 handler、token-react.tsx 的三选一）一律保留。
 2. **改名保留**：Flash 的名字、appId、SESSION_DIR、publish 指向 paker5200，一律保留。
 3. **上游新功能**：上游新增的功能代码，尽量接受。
-4. **version**：取上游的新版本号，不要卡在旧版（当前应为 0.8.22；若上游发新版则跟随）。
+4. **version**：取上游的新版本号，不要卡在旧版（当前应为 0.9.4；若上游发新版则跟随）。
 5. **shell.html**：不对抗，合并后重新生成。
 
 不确定时，把冲突片段和本文件一起给 AI，让 AI 判断"这段是你的定制还是上游的更新"。
@@ -550,12 +541,12 @@ v0.8.18 中，上游将整个 UI 重构为 React，并使用了 Electron 的底�
 
 ---
 
-## [2026-11-24] 项目进度 v2：单状态文件 + 自动注入
-- project-progress.ts：模板改为 RULES / STATUS / GOAL / DECISIONS / LOG，不再创建 AI_CONTEXT / PROGRESS / TODO / 交接笔记；新增 buildProgressSection()
-- prompt-builder.ts：存在 项目进度/STATUS.md 时，把 RULES.md + STATUS.md 注入系统提示词末尾（单文件上限 6000 字符）
-- events.ts：归档指令、首次引导改为新文件结构
-- ipc/session.ts：context-exhausted-continue 的进度段改为“已注入，不要再读”，判断条件改为 STATUS.md 存在
-- chat-input.ts：每轮提醒改为完成待办时覆盖 STATUS.md + 追加 LOG.md
-- compaction.ts：交接提示在有「项目进度」时只做 git status 抽查，不通读项目
-- token-react.tsx / token.ts：设置页提示文案
-- 定制点：以上所有含 项目进度 / STATUS.md / RULES.md / buildProgressSection 的逻辑
+## 项目进度 v4：有界状态、结构化接续与诚实归档
+- `project-progress.ts`：五文件 RULES / STATUS / GOAL / DECISIONS / LOG；已有文件不覆盖；新增 `renderProgressSection`、结构化结束标记、1800/70/4800 预算及 archived/stale 接续指令。
+- `prompt-builder.ts` / `project-context.ts`：可选 `extraPrompt` 只组装一次；完整性检查、进度正文、结束标记位于最后；不新增每轮缓存。
+- `progress-handoff.ts` / `events.ts`：提取首次引导和归档文案；发送前订阅 idle、发送后按序号激活；归档与首次引导互斥；超时/异常使用 stale，5 次投递失败中止并恢复 pending。
+- `bridge/api.ts` / `app/ipc/session.ts`：透传并规范化 archiveStatus；兼容旧 projectDir 字符串；context-exhausted-continue 保留必要 v4 接续。
+- `compaction.ts`：有项目进度时信任完整注入，删除固定 git status/diff 和文件抽查，只在结束标记、关键字段或工作区依赖需要时最小补读。
+- `token-react.tsx`：说明“先更新进度再接续；异常可能使用上次进度”。
+- 专项测试覆盖模板与预算、降级/补读、Prompt 顺序、归档文案与等待器、压缩交接；实际验证结果以当次命令输出为准。
+- 已移除机制不得恢复：`chat-input.ts` 每轮执行提醒、自动唤醒、持续工作机制，以及旧版进度文件结构。

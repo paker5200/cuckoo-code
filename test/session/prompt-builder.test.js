@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Module from 'node:module';
+import { ensureProgressFolder } from '../../src/session/project-progress.js';
 
 // Electron 是"外部运行时边界"（其 index.js 导出的是可执行文件路径字符串，非模块）。
 // 真实 Electron 下 app.getAppPath() 返回项目根；这里用 Module._load 拦截 require('electron')，
@@ -122,12 +123,54 @@ test('buildPrompt PLATFORM_INFO 含当前平台信息', () => {
   }
 });
 
-test('buildPrompt isCompaction 末尾追加"请继续你之前的工作"', () => {
+test('buildPrompt isCompaction 包含接续短句', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cuckoo-pb-'));
   try {
     const r = pb.buildPrompt({ providerId: 'deepseek', selectedDir: tmp, isCompaction: true });
     assert.ok(r.prompt.includes('请继续你之前的工作'));
-    assert.ok(r.prompt.trimEnd().endsWith('请继续你之前的工作'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('buildPrompt extraPrompt 只出现一次，完整性检查与进度正文在其后，结束标记最后', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cuckoo-pb-'));
+  try {
+    const { folder } = ensureProgressFolder(tmp);
+    const statusPath = path.join(folder, 'STATUS.md');
+    const status = fs.readFileSync(statusPath, 'utf-8');
+    fs.writeFileSync(statusPath, status.replace('- 目标：', '- 目标：验证提示词顺序'), 'utf-8');
+    const extra = '唯一额外接续说明-7f3a';
+    const r = pb.buildPrompt({
+      providerId: 'deepseek',
+      selectedDir: tmp,
+      isCompaction: true,
+      extraPrompt: extra,
+    });
+    assert.ok(!r.error, r.error);
+    const prompt = r.prompt;
+    assert.strictEqual(prompt.split(extra).length - 1, 1);
+    assert.strictEqual((prompt.match(/^## 项目进度/gm) || []).length, 1);
+    const compactionAt = prompt.indexOf('请继续你之前的工作');
+    const extraAt = prompt.indexOf(extra);
+    const guardAt = prompt.indexOf('【项目进度完整性检查】');
+    const sectionAt = prompt.indexOf('## 项目进度');
+    assert.ok(compactionAt >= 0 && compactionAt < extraAt);
+    assert.ok(extraAt < guardAt && guardAt < sectionAt);
+    assert.ok(prompt.trimEnd().endsWith('【项目进度注入结束｜状态=complete｜补读STATUS=否】'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('buildPrompt 无 STATUS 时不追加进度守卫或进度章节', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cuckoo-pb-'));
+  try {
+    const r = pb.buildPrompt({ providerId: 'deepseek', selectedDir: tmp, extraPrompt: '额外说明' });
+    assert.ok(r.prompt.includes('额外说明'));
+    assert.ok(!r.prompt.includes('【项目进度完整性检查】'));
+    assert.ok(!r.prompt.includes('## 项目进度'));
+    assert.ok(!r.prompt.includes('【项目进度注入结束'));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
