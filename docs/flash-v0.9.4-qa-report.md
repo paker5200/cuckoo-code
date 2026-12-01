@@ -1,11 +1,39 @@
 # Cuckoo Code Flash v0.9.4 QA 验证报告
 
 - 验证人：QA（严过关）
-- 验证时间：2026-12-01
-- 分支 / HEAD：`flash-dev` / `37615be0fd88fc5c599ac3bef56b20f3fc1baef3`
+- 验证时间：2026-12-01（第一轮 `37615be`；第二轮复核 `64da23e`，见 0.1 节）
+- 分支 / HEAD：`flash-dev` / `64da23e4235a5c528928828d011cb7bf08499308`（第一轮验证对象 `37615be0fd88fc5c599ac3bef56b20f3fc1baef3`）
 - 上游基线：`master` = `a1e562b`（纯上游 v0.9.4，未做任何定制改动）
 - 合并提交：`603064f`（把上游 v0.9.4 合到 flash-dev）
 - 验证原则：不采信工程师自测结论，全部命令由 QA 在本机实际执行；全量失败用例逐一与纯上游 worktree 对照定性。
+
+---
+
+## 0.1 第二轮复核（P3 修复后，HEAD=64da23e）
+
+第一轮遗留的 P3（`events.ts:526` 已引导目录标记分隔符不一致）已由工程师单独修复，提交 `64da23e4235a5c528928828d011cb7bf08499308`（未混入 QA 的 `342e1c3`）。QA 对修复做了独立复核：
+
+修复实现（复核通过）：`progress-handoff.ts` 新增纯函数 `normalizeProgressDirKey`（反斜杠→正斜杠、去尾部分隔符）；`events.ts` 的 `hasGuidedDir` / `markGuidedDir` 改为**两侧都归一化后再比较**，写入仍保存原始字符串（旧 localStorage 键保持可读，且不会因格式不同重复追加）。
+
+| 复核项 | 结果 |
+| --- | --- |
+| 归一化函数语义（`F:\p\项目进度` ↔ `F:/p/项目进度` ↔ 带尾斜杠） | 通过（工程师新增 1 例 + QA 阅读实现确认） |
+| 读/写两侧是否都归一化 | 是：`hasGuidedDir` 归一化 saved+入参，`markGuidedDir` 归一化后再判重 ✅ |
+| 旧 localStorage 条目兼容 | 兼容（比较时归一化 saved 值，写入保留原格式，无重复追加） ✅ |
+| 是否还有其他地方读写该键 | 无（仅 `readGuidedDirs`/`hasGuidedDir`/`markGuidedDir`） ✅ |
+| `npm run typecheck` | 通过（退出码 0） ✅ |
+| 专项 4 文件 | 45/45 通过（工程师 39 + QA 6） ✅ |
+| 关键 Cuko 11 文件 | 174/174 通过 ✅ |
+| 全量 Vitest | 120 文件 / 1233 用例：1224 通过、9 失败（仍是那 9 个上游既有，无新增） ✅ |
+| 五步编译链 | 通过；`git status` 干净（提交的生成物仍与源码一致） ✅ |
+| out 产物 | `out/src/overlay/events.js`、`progress-handoff.js` 含 `normalizeProgressDirKey`，时间戳新于源码 ✅ |
+| 重新打包 | 通过；新 exe 254,668,039 字节，SHA512 `ZaION9hqMRsBJu4b7PO98wKXZAgB6Dzgy6FpLA7iyv36kdJb3CzXf65Rc+a8aLyLO9mUvtalD4kouq7ScTlSbA==`，与 `latest.yml` 一致；blockmap 266,937 字节 |
+| asar 含修复 | 是（`out/src/overlay/events.js` 使用 `normalizeProgressDirKey`，`progress-handoff.js` 含该函数实现） ✅ |
+| 新包启动冒烟 | 满 25s 被 timeout 强杀（EXIT=137），DB 迁移 / 设置载入 / Cuko 窗口 / dsh 插件加载正常 ✅ |
+
+残余提示（不阻断、无需再改）：`normalizeProgressDirKey` 未处理盘符/路径大小写差异，理论上 `F:\P\x` 与 `f:\p\x` 仍不相等；但该键的来源（`state.currentProjectDir` 与主进程 `path.join` 的结果）在同一用户环境内大小写稳定，实际不会触发。属信息性记录。
+
+第二轮判定：**P3 已闭环，无阻断，NoOne**。新安装包已在 `64da23e` 源码上重新构建并校验，第一轮的旧包（254,674,428 字节）已被覆盖。
 
 ---
 
@@ -13,20 +41,20 @@
 
 | 项目 | 结果 |
 | --- | --- |
-| 类型检查 `npm run typecheck` | 通过（三套 tsconfig 全绿） |
-| 专项测试（4 文件） | 44/44 通过（工程师报告 38 + QA 补充 6） |
+| 类型检查 `npm run typecheck` | 通过（三套 tsconfig 全绿，两轮均通过） |
+| 专项测试（4 文件） | 45/45 通过（工程师 39 + QA 补充 6） |
 | 关键 Cuko 测试（11 文件） | 174/174 通过 |
-| 全量 Vitest | 120 文件 / 1232 用例：1223 通过、9 失败 |
+| 全量 Vitest | 120 文件 / 1233 用例：1224 通过、9 失败 |
 | 全量失败来源 | **9/9 为上游既有失败**（纯上游 v0.9.4 同样 9 个失败，集合完全一致） |
-| 新增回归 | **0**（flash-dev 相对上游只多 26 个用例，全部通过） |
+| 新增回归 | **0**（flash-dev 相对上游多 27 个用例，全部通过） |
 | 五步编译链 | 通过，生成物与提交版本字节一致（`git status` 无 diff） |
-| Windows 打包 | 通过：`cuckoo-code-flash-win-v0.9.4.exe` 254,674,428 字节，SHA512 与 `latest.yml` 一致 |
-| asar 校验 | 通过：`name=cuckoo-code-flash`、`version=0.9.4`、`main=out/src/app/entry.js` 均正确，关键文件齐全 |
-| 启动冒烟 | 打包产物可持续运行 30 秒（被超时强杀而非自行退出），DB 迁移 / 插件加载正常 |
-| 工作区状态 | 干净；仅新增本报告与 2 个测试文件（见第六节），业务源码零改动 |
-| 路由判定 | **NoOne（无阻断）**；另附 1 条 P3 非阻断建议给工程师 |
+| Windows 打包 | 通过：`cuckoo-code-flash-win-v0.9.4.exe` 254,668,039 字节，SHA512 与 `latest.yml` 一致（基于 `64da23e` 重新构建） |
+| asar 校验 | 通过：`name=cuckoo-code-flash`、`version=0.9.4`、`main=out/src/app/entry.js` 均正确，关键文件齐全，含 P3 修复 |
+| 启动冒烟 | 打包产物可持续运行 25～30 秒（被超时强杀而非自行退出），DB 迁移 / 插件加载正常 |
+| 工作区状态 | 干净；仅本报告与 2 个测试文件由 QA 提交（见第六节），业务源码由工程师提交 |
+| 路由判定 | **NoOne（无阻断）**；第一轮 P3 已由 `64da23e` 修复并复核闭环 |
 
-**验收结论：v0.9.4 定制版本可交付。** 全量 9 个失败为上游既有问题，本次合并没有引入新失败；编译、打包、asar 完整性、启动冒烟均实测通过；另有 1 条 P3 级实现瑕疵（不影响交付，见第五节）。
+**验收结论：v0.9.4 定制版本可交付。** 全量 9 个失败为上游既有问题，本次合并没有引入新失败；编译、打包、asar 完整性、启动冒烟均实测通过；第一轮唯一一条 P3 已由 `64da23e` 修复并复核闭环，当前无未决缺陷。
 
 ---
 
@@ -73,17 +101,17 @@ npm run typecheck     # tsc --noEmit && tsc -p tsconfig.hooks.json && tsc --noEm
 ```bash
 npx vitest run test/overlay/progress-handoff.test.js test/session/project-progress.test.js \
                test/session/prompt-builder.test.js test/session/compaction.test.js
-# Test Files 4 passed (4) | Tests 44 passed (44)
+# Test Files 4 passed (4) | Tests 45 passed (45)
 ```
 
 | 文件 | 用例数 | 结果 |
 | --- | --- | --- |
-| test/overlay/progress-handoff.test.js | 8（工程师 6 + QA 补 2） | 全通过 |
+| test/overlay/progress-handoff.test.js | 9（工程师 6 + QA 补 2 + 工程师修复轮补 1） | 全通过 |
 | test/session/project-progress.test.js | 15（工程师 11 + QA 补 4） | 全通过 |
 | test/session/prompt-builder.test.js | 14 | 全通过 |
 | test/session/compaction.test.js | 7 | 全通过 |
 
-工程师报告的“38/38 通过”复现成功（补充测试前实测 38/38）。
+工程师报告的“38/38 通过”复现成功（QA 补充测试前实测 38/38；第二轮修复后为 45/45）。
 
 ### 3.3 关键 Cuko 测试（11 文件）
 
@@ -96,8 +124,8 @@ npx vitest run test/cuko-*.test.js
 
 ```bash
 npx vitest run  > F:/deepseek/_qa_full_v094_final.log 2>&1
-# Test Files 4 failed | 116 passed (120)
-# Tests      9 failed | 1223 passed (1232)
+# 第一轮（37615be）：Test Files 4 failed | 116 passed (120) / Tests 9 failed | 1223 passed (1232)
+# 第二轮（64da23e）：Test Files 4 failed | 116 passed (120) / Tests 9 failed | 1224 passed (1233)
 ```
 
 ### 3.5 纯上游 v0.9.4 对照（关键证据）
@@ -141,11 +169,11 @@ git worktree remove --force F:/deepseek/_upstream_check_v094
 
 统计对比：
 
-| 指标 | 纯上游 v0.9.4 | flash-dev v0.9.4 | 差值 |
+| 指标 | 纯上游 v0.9.4 | flash-dev v0.9.4（64da23e） | 差值 |
 | --- | --- | --- | --- |
 | 测试文件 | 118 | 120 | +2（progress-handoff、project-progress） |
-| 用例总数 | 1206 | 1232 | +26（新功能 20 + QA 补充 6） |
-| 通过 | 1197 | 1223 | +26 |
+| 用例总数 | 1206 | 1233 | +27（新功能 20 + QA 补充 6 + 修复轮 1） |
+| 通过 | 1197 | 1224 | +27 |
 | 失败 | 9 | 9 | +0 |
 | 失败文件 | 4 | 4 | +0 |
 
@@ -191,13 +219,14 @@ QA 补充的 6 个用例（只补测试，未改源码）：
 
 ## 五、遗留问题
 
-### P3（非阻断，建议下个版本处理）：归档成功后写回的“已引导目录”键与读取侧分隔符不一致
+### P3（第一轮发现 → 第二轮已闭环）：归档成功后写回的“已引导目录”键与读取侧分隔符不一致
 
-- 位置：`src/overlay/events.ts:526` `if (finished) markGuidedDir(folder);`
-- 现象：`folder` 来自 `joinFsPath(projectDir,'项目进度')`（正斜杠，如 `F:/p/项目进度`），而所有读取侧（`applyAutoCompactConfig` 里的 `hasGuidedDir(progressFolder)`、`maybeInjectProgressGuide` 里的 `markGuidedDir(folder)`）用的都是主进程 `path.join` 出来的反斜杠字符串（`F:\p\项目进度`）。Windows 上两者字符串不相等，导致这次新增的“归档完成即视为已引导”标记**实际不生效**。
-- 影响：不造成数据损坏或误报；最坏情况是用户归档完成后再次保存“自动开启新对话”设置时，会多注入一次首次维护引导（本次改动前也是这个行为，因此**不是回归**）。
-- 建议修法：两侧统一规范化（例如统一 `replace(/\\/g,'/')` 后比较），或直接复用 `pendingGuide` 的字符串作为标记键。
-- 判定：不阻断 v0.9.4 交付，路由给工程师排期即可。
+- 状态：**已由工程师提交 `64da23e` 修复，QA 复核通过**（详见 0.1 节）。
+- 位置：`src/overlay/events.ts` 的 `hasGuidedDir` / `markGuidedDir` + `src/overlay/progress-handoff.ts` 的 `normalizeProgressDirKey`。
+- 原现象（第一轮）：`markGuidedDir(joinFsPath(...))` 写入的是正斜杠路径（`F:/p/项目进度`），而读取侧用的是主进程 `path.join` 的反斜杠字符串（`F:\p\项目进度`）；`indexOf` 严格比较，Windows 上两者不相等，这条“归档完成即视为已引导”的标记实际不生效。
+- 当时的判断：不损坏数据、不误报归档成功，最坏是多一次引导注入，且改动前无此标记，不算回归；列为 P3 非阻断。
+- 修复方式：新增纯函数 `normalizeProgressDirKey`（反斜杠→正斜杠、去尾部分隔符），读写两侧都归一化后比较；写入仍保留原始字符串，旧 localStorage 条目继续可读且不重复追加。
+- 残余提示（信息性，无需再改）：未处理盘符/路径大小写差异，理论上 `F:\P\x` 与 `f:\p\x` 仍不等；但键来源在同一用户环境下大小写稳定，实际不触发。
 
 ### 已知的上游既有失败（不属本次交付门槛）
 
@@ -245,9 +274,11 @@ npx electron-builder --win --config.win.target=nsis --config.npmRebuild=false \
 
 | 文件 | 大小（字节） | 校验 |
 | --- | --- | --- |
-| dist/cuckoo-code-flash-win-v0.9.4.exe | 254,674,428 | 计算 SHA512 = `o3R76nlAWmWzzQEbLWd6CohNNAOhD9bxirG0fFyuc1Ch60SNNITqeAXFzRJBk/SoCJNZCsOjR3yOa7j8p3nh5g==` |
-| dist/cuckoo-code-flash-win-v0.9.4.exe.blockmap | 267,664 | 存在，可读 |
+| dist/cuckoo-code-flash-win-v0.9.4.exe | 254,668,039 | 计算 SHA512 = `ZaION9hqMRsBJu4b7PO98wKXZAgB6Dzgy6FpLA7iyv36kdJb3CzXf65Rc+a8aLyLO9mUvtalD4kouq7ScTlSbA==` |
+| dist/cuckoo-code-flash-win-v0.9.4.exe.blockmap | 266,937 | 存在，可读 |
 | dist/latest.yml | 361 | version=0.9.4，`sha512`/`size` 与上面**完全一致**（比对通过） |
+
+> 上表为第二轮（`64da23e` 源码）重新构建的产物；第一轮产物 254,674,428 字节 / SHA512 `o3R76nl…` 已被覆盖，不再使用。
 
 > dist 下仍保留旧的 `cuckoo-code-flash-win-v0.9.3.exe(.blockmap)`（历史产物，未删除、未参与本次校验）。
 
@@ -295,14 +326,14 @@ env -u ELECTRON_RUN_AS_NODE -u NODE_OPTIONS CUCKOO_SESSION_DIR=_qa_flash_probe6 
 
 即：**打包产物能正常启动并保持运行（非秒退）**，主进程、数据库迁移、设置载入、Cuko 窗口与 DSH 插件链均工作正常；GUI 渲染细节因会话 GPU 限制未做像素级验证（已用 asar + 运行时日志覆盖）。
 
-验证后已清理：临时产物副本（1.1G）、6 个探测用 userData 目录、残留进程、对照 worktree。
+验证后已清理：两轮各一份临时产物副本（各 1.1G）、7 个探测用 userData 目录、残留进程、上游对照 worktree（含 junction）。
 
 ---
 
 ## 七、QA 智能路由判定
 
-- 源码 Bug → Engineer：**无阻断项**。仅 1 条 P3 建议（第五节：`events.ts:526` 已引导目录标记的分隔符不一致，建议排期）。
-- 测试 Bug → QA 自行修复：**无**（补充的 6 个用例一次通过，未改动任何既有断言）。
-- 无阻断 → **NoOne**：全量失败 9 个经纯上游对照证明全部为上游既有，flash-dev 相对上游新增 26 个用例全部通过、新增失败 0。
+- 源码 Bug → Engineer：第一轮报告 1 条 P3（`events.ts` 已引导目录标记分隔符不一致），工程师已用 `64da23e` 修复，QA 复核闭环；**当前无未决项**。
+- 测试 Bug → QA 自行修复：**无**（QA 补充的 6 个用例一次通过，未改动任何既有断言）。
+- 无阻断 → **NoOne**：全量失败 9 个经纯上游对照证明全部为上游既有，flash-dev 相对上游新增 27 个用例全部通过、新增失败 0。
 
-验收结论：**通过，可交付 v0.9.4**（未 push、未打 tag、未上传 Release）。
+验收结论：**通过，可交付 v0.9.4**（验证对象 HEAD `64da23e`；安装包已在该源码上重新构建并校验；未 push、未打 tag、未上传 Release）。
