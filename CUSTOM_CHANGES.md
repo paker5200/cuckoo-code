@@ -359,6 +359,7 @@
 6. P3 修复：`64da23e` 统一已引导目录比较键（正反斜杠与尾分隔符等价），`0dd8efa` 补充不同目录不相等测试；QA 已复核闭环。
 7. Windows 安装包：`cuckoo-code-flash-win-v0.9.4.exe`，254,668,038 字节，SHA512 `ReczM3ruAwLTb+rDW+G3L1rhou0msBKm6w/VaYkiLAk2QihjZWKRlMXKEzjLi32U5zIou28lqy+P9PO+8ZQPdQ==`，与 `latest.yml` 一致；blockmap 266,942 字节；基于 `c78f177` 树构建并已包含 `0dd8efa` 测试，asar 已含 P3 修复。未创建 GitHub Release，本次仅完成本地打包验证。
 8. 基线：`flash-v0.9.4` annotated tag 保持指向 `c78f177`，不移动。其后 `ae0ca95`（QA 最终报告）与本次安装包元数据修正均仅文档变更，应用源码和安装包仍对应 `c78f177`；`flash-v0.8.7` 与旧基线不变。
+9. 打包时若 Electron 发行包镜像返回 502，可仅在 `node_modules/electron/dist` 已存在且 Electron 版本匹配时复用本地二进制：`npx electron-builder --win --config.win.target=nsis --config.npmRebuild=false --config.electronDist=node_modules/electron/dist --publish never`。仍须保留 `npmRebuild=false`，不要删除本地版本校验。
 
 ---
 
