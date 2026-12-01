@@ -26,6 +26,7 @@ test('已引导目录比较键统一 Windows 反斜杠和尾部分隔符', () =>
   assert.strictEqual(normalizeProgressDirKey('F:\\p\\项目进度'), 'F:/p/项目进度');
   assert.strictEqual(normalizeProgressDirKey('F:/p/项目进度/'), 'F:/p/项目进度');
   assert.strictEqual(normalizeProgressDirKey('F:\\p\\项目进度'), normalizeProgressDirKey('F:/p/项目进度'));
+  assert.notStrictEqual(normalizeProgressDirKey('F:\\p\\项目进度A'), normalizeProgressDirKey('F:\\p\\项目进度B'));
 });
 
 test('首次引导使用五文件 v4，不要求无条件读取 RULES', () => {
