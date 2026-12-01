@@ -12,7 +12,7 @@
 | 定制版名称 | Cuckoo Code Flash |
 | 基于上游版本 | 0.9.4（已合并） |
 | 起点锚点 tag | flash-v0.8.7（**永远不动**，记录最初从哪个上游版本分叉） |
-| 当前基线 tag | flash-v0.9.3（最近已打基线；v0.9.4 本次按要求不打 tag） |
+| 当前基线 tag | flash-v0.9.4（本次交付基线，指向最终验收提交） |
 | 定制开发分支 | flash-dev |
 | 上游仓库 | https://github.com/wangyongpeng90/cuckoo-code |
 | 上游最新版本 | 0.9.4（已合并；上游提交 a1e562b4f3713977c10cb76e6e06b8b87dfb9f72） |
@@ -355,7 +355,10 @@
 2. 上游 23 个文件主要集中在 Cuko 队列、默认工作区、启动/聚焦行为；保留这些新逻辑，同时保住 Flash 身份字段和独立 SESSION_DIR。
 3. 本次 package.json / package-lock 冲突只取 `version=0.9.4`，保留 Flash name/appId/productName/artifactName/publish.owner/releaseType。
 4. 项目进度升级为 v4；不恢复旧文件结构、固定 git 抽查、自动唤醒或每轮提醒。验证结果只在实际执行后记录。
-5. 本次实跑结果：五步编译链通过；`npm run typecheck` 通过；项目进度专项 4 文件 38 用例通过；关键 Cuko 11 文件 174 用例通过。全量 Vitest、打包和发布留给后续 QA/交付，未打 tag、未 push。
+5. 最终验收（QA 独立执行，验收 HEAD `61139db`）：专项 4 文件 45/45，关键 Cuko 11 文件 174/174；全量 120 文件 / 1233 用例中 1224 通过、9 失败，均与纯上游 v0.9.4 相同，新增失败 0；五步编译链、类型检查、NSIS 打包、asar 校验和启动冒烟均通过。
+6. P3 修复：`64da23e` 统一已引导目录比较键（正反斜杠与尾分隔符等价），`0dd8efa` 补充不同目录不相等测试；QA 已复核闭环。
+7. Windows 安装包：`cuckoo-code-flash-win-v0.9.4.exe`，254,668,039 字节，SHA512 `ZaION9hqMRsBJu4b7PO98wKXZAgB6Dzgy6FpLA7iyv36kdJb3CzXf65Rc+a8aLyLO9mUvtalD4kouq7ScTlSbA==`，与 `latest.yml` 一致，asar 已含 P3 修复。未创建 GitHub Release，本次仅完成本地打包验证。
+8. 基线：本记录提交后创建 `flash-v0.9.4` annotated tag；不移动 `flash-v0.8.7` 或旧基线。
 
 ---
 
