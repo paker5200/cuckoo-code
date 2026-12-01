@@ -340,7 +340,7 @@ type ProgressArchiveStatus = 'archived' | 'stale';
 同步要求：
 
 - 定制项目路径统一为 `F:\deepseek\cuckoo-code-flash`。
-- 新增原作者本地上游快照路径 `F:\deepseek\cuckoo-code-upstream-v0.9.3`。
+- 原作者本地上游快照路径为 `F:\deepseek\cuckoo-code-upstream-v0.9.4`（快照目录名必须与 `package.json` 的 `version` 一致；目录改名/内容更新后须同步更新两个合并话术模板与本文件中的该路径）。
 - 铁律新增：“远程上游版本比本地快照新时先更新快照”。
 - 所有旧命令中的项目路径同步修正，不只修改说明文字。
 - 仅按用户明确要求执行，不主动扫描或修改其他仓库外文件。
