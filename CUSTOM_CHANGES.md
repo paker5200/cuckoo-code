@@ -16,6 +16,7 @@
 | 定制开发分支 | flash-dev |
 | 上游仓库 | https://github.com/wangyongpeng90/cuckoo-code |
 | 上游最新版本 | 0.9.4（已合并；上游提交 a1e562b4f3713977c10cb76e6e06b8b87dfb9f72） |
+| 原作者本地快照 | `F:\deepseek\cuckoo-code-upstream-v0.9.4`（**目录名必须与快照内 `package.json` 的 `version` 一致**，当前 0.9.4） |
 | 本 fork 仓库 | https://github.com/paker5200/cuckoo-code |
 | 定制目的 | ①新增"自动开启新对话"上下文策略 ②改名为独立应用，与原版并存 ③（已移除）ChatGPT「持续工作」机制 |
 
@@ -23,6 +24,13 @@
 > - `flash-v0.8.7` = 起点锚点，永远不动。回答"从哪个版本开始分叉"。
 > - `flash-vX.Y.Z` = 当前基线，每次合并上游后新增（不是移动）。回答"当前定制版基于哪个上游版本"。
 > - 正式发布时另打 `flash-release-X.Y.Z`，与基线 tag 区分（基线可能在合并后打，发布一定在打包完打）。
+
+> **原作者本地快照维护规则（必须遵守）**：
+> - 快照目录名必须与快照内 `package.json` 的 `version` 完全一致（当前 `cuckoo-code-upstream-v0.9.4` ↔ `0.9.4`）。严禁"目录名是旧版本号、内容已是新版本"的状态。
+> - 上游出新版本时：先安全备份旧目录（命名为 `cuckoo-code-upstream-vX.Y.Z-backup-YYYYMMDD`，用移动/复制完成，不递归删除）；**目录改名与内容更新必须在同一次操作里完成**。
+> - 改名后必须同步更新：两个合并话术模板（`F:\deepseek\合并话术模板.txt` 与 `C:\Users\Administrator\Desktop\合并话术模板.txt`）中的"原作者本地路径"、本表"原作者本地快照"行，以及本文件其他提到该路径的位置。
+> - 两个模板内容必须逐字一致，改完用 `sha256sum` 校验两份一致。
+> - 本规则只约束"当前路径"，历史记录里作为过去版本名出现的文字不必篡改。
 
 ---
 
@@ -250,6 +258,14 @@
 
 前提：已配置 upstream 远程（见第六节）。
 
+    # 0.【先做】检查/更新"原作者本地快照"目录
+    #    对比上游远程版本与本地快照 package.json 的 version：
+    #    - 若快照比上游旧：先安全备份旧目录（cuckoo-code-upstream-vX.Y.Z-backup-YYYYMMDD），
+    #      再把目录改名/更新为新版本号；目录名必须与内容 version 一致（同一次操作完成）
+    #    - 改名后同步更新：两个合并话术模板的"原作者本地路径"、本文件基本信息表的
+    #      "原作者本地快照"行，以及本文件其他提到该路径的位置
+    #    - 本文件不得残留旧快照路径（历史备份名 cuckoo-code-upstream-vX.Y.Z-backup-* 除外）
+
     # 1. 切到 master（master 只跟上游，不含定制）
     git checkout master
     git fetch upstream
@@ -319,6 +335,7 @@
     #      b) 合并流程有新增步骤（如 npm install、npm run compile）
     #      c) 踩到新坑需要写进"铁律"
     #      d) 常用命令有新增/改动
+    #      e) 原作者本地快照的路径/版本号有变化（快照目录改名后，模板里的路径必须同版本）
     #    注意：AI 不会自动扫描这两个文件（它们在 projectDir 之外），
     #    必须由用户明确要求"同步更新合并话术模板"才会执行。
 
