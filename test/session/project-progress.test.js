@@ -222,3 +222,44 @@ test('archived 与 stale 接续语义不同，旧调用和非法值默认 stale'
     assert.ok(!text.includes('抽查'));
   }
 });
+
+test('STATUS 为空时不得注入 complete，改为明确一次补读', () => {
+  const result = renderProgressSection({ folder: '/tmp/p/项目进度', rules: '# 规则', status: '   ' });
+  assert.strictEqual(result.state, 'read-required');
+  assert.strictEqual(result.needsStatusRead, true);
+  assert.strictEqual(result.reason, 'STATUS为空或未读取');
+  assert.ok(result.text.includes('只补读一次 STATUS.md'));
+  assert.ok(result.text.includes('状态=read-required｜补读STATUS=是'));
+  assert.ok(!result.text.includes('状态=complete'));
+});
+
+test('STATUS.md 不存在时不注入任何进度章节', () => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cuckoo-progress-none-'));
+  try {
+    assert.strictEqual(buildProgressSection(projectDir), '');
+    assert.strictEqual(buildProgressSection(''), '');
+    assert.strictEqual(buildProgressSection(null), '');
+  } finally {
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+test('仅行数超 70 行预算时降级但不丢当前任务、下一步与待办', () => {
+  const extra = Array.from({ length: 60 }, (_, i) => '- [ ] T1' + String(i).padStart(2, '0') + ' 短待办');
+  const status = typicalStatus().replace('## 待办\n', '## 待办\n' + extra.join('\n') + '\n');
+  assert.ok(status.split(/\r?\n/).length > 70, '用例需真正超过行数预算');
+  assert.ok(status.length <= 1800, String(status.length));
+  const result = renderProgressSection({ folder: '/tmp/p/项目进度', rules: '# 简短规则', status });
+  assert.strictEqual(result.state, 'degraded');
+  assert.strictEqual(result.needsStatusRead, false);
+  assert.ok(result.reason.includes('STATUS超常态预算'));
+  assert.ok(result.text.includes('T003 [用户] 实现有界注入'));
+  assert.ok(result.text.includes('运行 project-progress 专项测试并修复失败'));
+  assert.ok(result.text.includes('T159 短待办'));
+  assert.ok(result.text.includes('状态=degraded｜补读STATUS=否'));
+});
+
+test('项目目录为空或全空白时 ensureProgressFolder 明确报错', () => {
+  assert.throws(() => ensureProgressFolder(''), /项目目录为空/);
+  assert.throws(() => ensureProgressFolder('   '), /项目目录为空/);
+});

@@ -95,3 +95,37 @@ test('超时返回 false、清理监听，cancel 不伪报成功', async () => {
   waiter2.cancel();
   assert.strictEqual(await waiter2.wait, false);
 });
+
+test('重试时重复 markSent 不重启计时，超时以首次发送为准', async () => {
+  const listeners = new Set();
+  const waiter = createPostSendIdleWaiter(1000, (fire) => {
+    listeners.add(fire);
+    return () => listeners.delete(fire);
+  });
+  let resolved = null;
+  waiter.wait.then((value) => { resolved = value; });
+  waiter.markSent(1);
+  await vi.advanceTimersByTimeAsync(600);
+  waiter.markSent(1); // 第 2 次投递回调：不得把计时重置到 600ms
+  await vi.advanceTimersByTimeAsync(400);
+  await Promise.resolve();
+  assert.strictEqual(resolved, false);
+  assert.strictEqual(listeners.size, 0);
+});
+
+test('完成后再次 markSent / cancel 不改变结果，退订只发生一次', async () => {
+  const listeners = new Set();
+  let unsubscribes = 0;
+  const waiter = createPostSendIdleWaiter(1000, (fire) => {
+    listeners.add(fire);
+    return () => { unsubscribes += 1; listeners.delete(fire); };
+  });
+  waiter.markSent(3);
+  for (const fire of [...listeners]) fire(4);
+  assert.strictEqual(await waiter.wait, true);
+  waiter.markSent(9);
+  waiter.cancel();
+  assert.strictEqual(await waiter.wait, true);
+  assert.strictEqual(unsubscribes, 1);
+  assert.strictEqual(listeners.size, 0);
+});
