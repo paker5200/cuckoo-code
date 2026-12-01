@@ -1,8 +1,8 @@
 # Cuckoo Code Flash v0.9.4 QA 验证报告
 
 - 验证人：QA（严过关）
-- 验证时间：2026-12-01（第一轮 `37615be`；第二轮复核 `64da23e`，见 0.1 节）
-- 分支 / HEAD：`flash-dev` / `64da23e4235a5c528928828d011cb7bf08499308`（第一轮验证对象 `37615be0fd88fc5c599ac3bef56b20f3fc1baef3`）
+- 验证时间：2026-12-01（第一轮基准 `37615be`；P3 修复后第二轮 `64da23e`/`0dd8efa`；最终打包基于 `c78f177`，见 0.1 节）
+- 分支 / HEAD：`flash-dev`；QA 提交链 `342e1c3`（+6 用例与首轮报告）→ `561c339` → `61139db`（报告更新），工程师修复链 `64da23e`（业务修复）→ `0dd8efa`（补断言）→ `c78f177`（CUSTOM_CHANGES 验收记录）
 - 上游基线：`master` = `a1e562b`（纯上游 v0.9.4，未做任何定制改动）
 - 合并提交：`603064f`（把上游 v0.9.4 合到 flash-dev）
 - 验证原则：不采信工程师自测结论，全部命令由 QA 在本机实际执行；全量失败用例逐一与纯上游 worktree 对照定性。
@@ -27,15 +27,42 @@
 | 全量 Vitest | 120 文件 / 1233 用例：1224 通过、9 失败（仍是那 9 个上游既有，无新增） ✅ |
 | 五步编译链 | 通过；`git status` 干净（提交的生成物仍与源码一致） ✅ |
 | out 产物 | `out/src/overlay/events.js`、`progress-handoff.js` 含 `normalizeProgressDirKey`，时间戳新于源码 ✅ |
-| 重新打包 | 通过；新 exe 254,668,039 字节，SHA512 `ZaION9hqMRsBJu4b7PO98wKXZAgB6Dzgy6FpLA7iyv36kdJb3CzXf65Rc+a8aLyLO9mUvtalD4kouq7ScTlSbA==`，与 `latest.yml` 一致；blockmap 266,937 字节 |
+| 重新打包 | 通过；最终 exe 254,668,038 字节，SHA512 `ReczM3ruAwLTb+rDW+G3L1rhou0msBKm6w/VaYkiLAk2QihjZWKRlMXKEzjLi32U5zIou28lqy+P9PO+8ZQPdQ==`，与 `latest.yml` 一致；blockmap 266,942 字节 |
 | asar 含修复 | 是（`out/src/overlay/events.js` 使用 `normalizeProgressDirKey`，`progress-handoff.js` 含该函数实现） ✅ |
 | 新包启动冒烟 | 满 25s 被 timeout 强杀（EXIT=137），DB 迁移 / 设置载入 / Cuko 窗口 / dsh 插件加载正常 ✅ |
 
 残余提示（不阻断、无需再改）：`normalizeProgressDirKey` 未处理盘符/路径大小写差异，理论上 `F:\P\x` 与 `f:\p\x` 仍不相等；但该键的来源（`state.currentProjectDir` 与主进程 `path.join` 的结果）在同一用户环境内大小写稳定，实际不会触发。属信息性记录。
 
-第二轮判定：**P3 已闭环，无阻断，NoOne**。新安装包已在 `64da23e` 源码上重新构建并校验，第一轮的旧包（254,674,428 字节）已被覆盖。
+第二轮判定：**P3 已闭环，无阻断，NoOne**。安装包已在含全部修复与测试的 HEAD `c78f177` 上重新构建并校验（详见 0.2 节），第一、二轮的中间产物已被覆盖。
 
-补充说明（复核期间工程师又追加了一个测试提交）：`0dd8efa` 只在既有用例里加了一条 `assert.notStrictEqual`（负向断言，`项目进度A` ≠ `项目进度B`），**仅测试、不改变用例数**，也不改动任何源码。`git diff --stat 64da23e 561c339` 显示两提交之间只有 `docs/flash-v0.9.4-qa-report.md` 与 `test/overlay/progress-handoff.test.js`，即**安装包所对应的应用源码与最终 HEAD 完全一致**，无需重新打包。QA 在最终 HEAD 上复跑确认：专项 45/45、全量 1224/1233（9 失败集合与上游一致）。
+补充说明（复核期间工程师又追加了一个测试提交）：`0dd8efa` 只在既有用例里加了一条 `assert.notStrictEqual`（负向断言，`项目进度A` ≠ `项目进度B`），**仅测试、不改变用例数**，也不改动任何源码。`git diff --stat 64da23e 561c339` 显示两提交之间只有 `docs/flash-v0.9.4-qa-report.md` 与 `test/overlay/progress-handoff.test.js`，即**应用源码未变**。QA 在最终 HEAD 上复跑确认：专项 45/45、全量 1224/1233（9 失败集合与上游一致）。
+
+### 0.2 精确 HEAD 对账（每步实际基于哪个提交）
+
+| 步骤 | 实际执行时 HEAD | 说明 |
+| --- | --- | --- |
+| 第一轮 typecheck / 专项 38 / Cuko 174 / 全量 / 打包 | `37615be` | 第一轮结论 |
+| 第二轮 typecheck、专项 45/45、Cuko 174/174 | `64da23e` | 修复提交 |
+| 第二轮全量（1224/1233） | `561c339` | 已含 `0dd8efa` 断言 |
+| 第二轮五步编译链 | `61139db` | `git status` 干净，生成物与提交版本一致 |
+| **最终 NSIS 打包 + asar 校验 + 启动冒烟** | **`c78f177`** | 见 6.2 节；asar 内 `test/overlay/progress-handoff.test.js` 含 `0dd8efa` 的 `项目进度A` 断言，可反证打包基于含该提交的树 |
+
+关于“报告提交会不会改变安装包”：`package.json` 的 `files` 过滤含 `!**/*.md`，实测 asar 内 `docs/` 下 `.md` 数量为 **0**（`/docs/flash-v0.9.4-qa-report.md` 不在 asar 中），而 `test/**.js` **会**进包。所以：本报告后续的提交**不会**改变安装包内容；而 `0dd8efa`（test 改动）**会**改变，因此最终包是在含 `0dd8efa` 的 HEAD 上重打的。
+
+交付 HEAD 关系：本次报告更新提交即交付时的 `flash-dev` 顶端提交，其父提交为打包基线 `c78f177`（只改 `CUSTOM_CHANGES.md`）。也就是说——**打包基线 `c78f177`（含应用代码 + 测试），交付顶端为其后仅含 `docs/*.md` 的报告提交**，两者对安装包字节无影响。
+
+第三轮（最终打包轮）复核数据：
+
+| 复核项 | 结果 |
+| --- | --- |
+| `npm run typecheck`（`61139db`） | 通过，退出码 0 |
+| 五步编译链（`61139db`） | 全部通过；`build-shell` 生成 5,469,978 字符；`git status` 干净（shell.html 无意外 diff） |
+| 全量 Vitest（`561c339`，含 `0dd8efa`） | 120 文件 / 1233 用例：1224 通过、9 失败（仍为那 9 个上游既有） |
+| 重新打包（`c78f177`） | 退出码 0；exe 254,668,038 字节，SHA512 `ReczM3ruAwLTb+rDW+G3L1rhou0msBKm6w/VaYkiLAk2QihjZWKRlMXKEzjLi32U5zIou28lqy+P9PO+8ZQPdQ==`，与 `latest.yml` 一致；blockmap 266,942 字节 |
+| asar（`c78f177`） | name=cuckoo-code-flash、version=0.9.4、main=out/src/app/entry.js；`out/src/overlay/events.js` 使用 `normalizeProgressDirKey`，`progress-handoff.js` 含 `function normalizeProgressDirKey(dir) { return String(dir || '').replace(/\\/g, '/').replace(/\/+$/, ''); }`；24423 条目；`test/overlay/progress-handoff.test.js` 含 `0dd8efa` 断言 |
+| 启动冒烟（`c78f177` 产物） | 复制到 `%LOCALAPPDATA%\Temp` + 独立 userData + `--in-process-gpu`，运行 20.6s 被 timeout 强杀（EXIT=137，非自行退出），`dsh` 插件 apply 完成；已清理临时副本与探测目录，无残留进程 |
+
+> 注意：`CUSTOM_CHANGES.md`（工程师提交 `c78f177`）里登记的安装包哈希是上一版 `ZaION9hq…` / 254,668,039 字节；**最终包已变为 `ReczM3ru…` / 254,668,038 字节**，交付前需同步该处数字（属工程师/交付侧文件，QA 未改动）。
 
 ---
 
@@ -50,7 +77,7 @@
 | 全量失败来源 | **9/9 为上游既有失败**（纯上游 v0.9.4 同样 9 个失败，集合完全一致） |
 | 新增回归 | **0**（flash-dev 相对上游多 27 个用例，全部通过） |
 | 五步编译链 | 通过，生成物与提交版本字节一致（`git status` 无 diff） |
-| Windows 打包 | 通过：`cuckoo-code-flash-win-v0.9.4.exe` 254,668,039 字节，SHA512 与 `latest.yml` 一致（基于 `64da23e` 重新构建） |
+| Windows 打包 | 通过：`cuckoo-code-flash-win-v0.9.4.exe` 254,668,038 字节，SHA512 与 `latest.yml` 一致（基于最终 HEAD `c78f177` 重打） |
 | asar 校验 | 通过：`name=cuckoo-code-flash`、`version=0.9.4`、`main=out/src/app/entry.js` 均正确，关键文件齐全，含 P3 修复 |
 | 启动冒烟 | 打包产物可持续运行 25～30 秒（被超时强杀而非自行退出），DB 迁移 / 插件加载正常 |
 | 工作区状态 | 干净；仅本报告与 2 个测试文件由 QA 提交（见第六节），业务源码由工程师提交 |
@@ -276,11 +303,11 @@ npx electron-builder --win --config.win.target=nsis --config.npmRebuild=false \
 
 | 文件 | 大小（字节） | 校验 |
 | --- | --- | --- |
-| dist/cuckoo-code-flash-win-v0.9.4.exe | 254,668,039 | 计算 SHA512 = `ZaION9hqMRsBJu4b7PO98wKXZAgB6Dzgy6FpLA7iyv36kdJb3CzXf65Rc+a8aLyLO9mUvtalD4kouq7ScTlSbA==` |
-| dist/cuckoo-code-flash-win-v0.9.4.exe.blockmap | 266,937 | 存在，可读 |
+| dist/cuckoo-code-flash-win-v0.9.4.exe | 254,668,038 | 计算 SHA512 = `ReczM3ruAwLTb+rDW+G3L1rhou0msBKm6w/VaYkiLAk2QihjZWKRlMXKEzjLi32U5zIou28lqy+P9PO+8ZQPdQ==` |
+| dist/cuckoo-code-flash-win-v0.9.4.exe.blockmap | 266,942 | 存在，可读 |
 | dist/latest.yml | 361 | version=0.9.4，`sha512`/`size` 与上面**完全一致**（比对通过） |
 
-> 上表为第二轮（`64da23e` 源码）重新构建的产物；第一轮产物 254,674,428 字节 / SHA512 `o3R76nl…` 已被覆盖，不再使用。
+> 上表为**最终产物**（打包 HEAD `c78f177`，含 P3 修复 `64da23e` 与测试 `0dd8efa`）；第一轮 254,674,428 / `o3R76nl…`、第二轮 254,668,039 / `ZaION9hq…` 均已被覆盖，不再使用。
 
 > dist 下仍保留旧的 `cuckoo-code-flash-win-v0.9.3.exe(.blockmap)`（历史产物，未删除、未参与本次校验）。
 
@@ -338,4 +365,4 @@ env -u ELECTRON_RUN_AS_NODE -u NODE_OPTIONS CUCKOO_SESSION_DIR=_qa_flash_probe6 
 - 测试 Bug → QA 自行修复：**无**（QA 补充的 6 个用例一次通过，未改动任何既有断言）。
 - 无阻断 → **NoOne**：全量失败 9 个经纯上游对照证明全部为上游既有，flash-dev 相对上游新增 27 个用例全部通过、新增失败 0。
 
-验收结论：**通过，可交付 v0.9.4**（验证对象 HEAD `64da23e`；安装包已在该源码上重新构建并校验；未 push、未打 tag、未上传 Release）。
+验收结论：**通过，可交付 v0.9.4**。应用代码验证覆盖 `37615be` → `64da23e`（P3 修复）→ `0dd8efa`（补测试）；最终安装包在 `c78f177` 上重打并校验（该提交只改 `CUSTOM_CHANGES.md`，不含应用代码差异）；本报告自身的提交只改 `docs/*.md`，实测不进 asar，不会使安装包失效。未 push、未打 tag、未上传 Release。
